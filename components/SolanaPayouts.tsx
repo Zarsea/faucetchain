@@ -369,6 +369,12 @@ export const SolanaPayouts: React.FC = () => {
                                                 {tri('Withdrawn', 'Sacado', 'Retirado')}
                                             </span>
                                         )
+                                    ) : !item.published_signature ? (
+                                        // Closed but not published: the root does not exist on Solana
+                                        // yet, so a claim would only revert and cost the fee.
+                                        <span className="px-5 py-2.5 border border-brand-border/60 text-brand-muted rounded-xl text-sm font-bold uppercase tracking-wide">
+                                            {tri('Awaiting publication', 'Aguardando publicação', 'Esperando publicación')}
+                                        </span>
                                     ) : (
                                         <button
                                             onClick={() => withdraw(item.batch_id)}
