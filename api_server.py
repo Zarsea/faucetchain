@@ -8007,6 +8007,17 @@ def conferir_mint_na_cadeia(mint: str) -> dict:
                    "Token-2022 transfer fee would debit the vault more than the "
                    "leaf promised. This mint could never pay a reward.")
 
+    # Quem tem a autoridade de congelamento pode travar o token na carteira de
+    # quem sacou: o usuario recebe e nao consegue mover nem vender. E um golpe
+    # que nenhuma outra checagem pega, porque o token existe e o cofre cobre.
+    congela = parsed.get("info", {}).get("freezeAuthority")
+    if congela:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{mint} has a freeze authority ({congela}). Whoever holds it can "
+                   "freeze the tokens in a user's wallet after they withdraw. Revoke "
+                   "it (spl-token authorize <mint> freeze --disable) and register again.")
+
     return {"decimals": parsed["info"].get("decimals"), "owner": dono}
 
 

@@ -147,6 +147,16 @@ def test_token_2022_nao_registra():
     assert not existe(913)
 
 
+def test_mint_com_autoridade_de_congelamento_nao_registra():
+    """Quem congela trava o token na carteira do usuario depois do saque."""
+    com_freeze = conta(SPL)
+    com_freeze["data"]["parsed"]["info"]["freezeAuthority"] = PATROCINADOR
+    r = registrar(MINT_BOM, com_freeze, campaign_id=919)
+    assert r.status_code == 400, f"HTTP {r.status_code}: {r.text}"
+    assert "freeze authority" in r.json()["detail"]
+    assert not existe(919), "a campanha entrou com um mint que pode ser congelado"
+
+
 def test_cadeia_muda_devolve_503_e_nao_registra():
     """Silêncio não é ausência -- e aceitar sem conferir foi o erro original."""
     r = registrar(MINT_BOM, None, falhar=True, campaign_id=914)
