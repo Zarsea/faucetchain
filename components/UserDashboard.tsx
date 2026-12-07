@@ -179,7 +179,7 @@ const StakingSummaryWidget: React.FC<{ userAddress: string; onNavigate: (tab: st
                     setStakeData({
                         locked: active.reduce((s, p) => s + p.deposit_amount, 0),
                         positions: active.length,
-                        yieldEst: active.reduce((s, p) => s + p.estimated_yield, 0),
+                        yieldEst: active.reduce((s, p) => s + (p.accrued_yield ?? 0), 0),
                     });
                 }
             } catch { /* silent */ } finally { setLoading(false); }
@@ -201,7 +201,7 @@ const StakingSummaryWidget: React.FC<{ userAddress: string; onNavigate: (tab: st
                 {[
                     { label: 'Travado', value: locked.toFixed(1), unit: '$CLAIM', color: 'text-brand-primary' },
                     { label: 'UTXOs', value: String(positions), unit: 'ativos', color: 'text-white' },
-                    { label: 'Yield Est.', value: `+${yieldEst.toFixed(2)}`, unit: '$CLAIM', color: 'text-brand-success' },
+                    { label: 'Rendido', value: `+${yieldEst.toFixed(2)}`, unit: '$CLAIM', color: 'text-brand-success' },
                 ].map((s, i) => (
                     <div key={i} className="p-3 bg-brand-bg/50 border border-brand-border/30 rounded-xl text-center">
                         <p className={`text-base font-bold font-mono ${s.color}`}>{s.value}</p>
