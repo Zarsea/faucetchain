@@ -8413,10 +8413,16 @@ async def list_campaigns(include_retired: bool = False):
     rows = c.fetchall()
     conn.close()
 
+    import solana_settlement as chain
+    visiveis = [r for r in rows if include_retired or not r["retired_at"]]
+    emissao = autoridade_de_emissao(chain, [r["mint"] for r in visiveis])
+    # ponytail: deduz a rede pela URL do RPC. Um RPC de mainnet sem "mainnet" no
+    # nome aparece como teste -- erra para o lado do aviso. Trocar por
+    # SOLANA_CLUSTER se isso acontecer.
+    rede_de_teste = "mainnet" not in chain.default_rpc_url()
+
     saida = []
-    for r in rows:
-        if r["retired_at"] and not include_retired:
-            continue
+    for r in visiveis:
         saida.append({
             "campaign_id": r["campaign_id"],
             "sponsor": r["sponsor"],
@@ -8427,8 +8433,39 @@ async def list_campaigns(include_retired: bool = False):
             "label": campaign_label(r["name"], r[7], r["symbol"], r["campaign_id"]),
             "retired_at": r["retired_at"],
             "retired_reason": r["retired_reason"],
+            # True: o emissor ainda pode criar mais tokens e diluir o que o
+            # usuario ganhou. None: a cadeia nao respondeu, nao e "fechada".
+            "mint_authority_active": emissao.get(r["mint"]),
+            "test_token": rede_de_teste,
         })
-    return {"campaigns": saida, "include_retired": include_retired}
+    return {"campaigns": saida, "include_retired": include_retired,
+            "test_network": rede_de_teste}
+
+
+def autoridade_de_emissao(chain, mints) -> dict:
+    """mint -> True (emissao aberta), False (revogada) ou None (nao deu para ler).
+
+    Passo 2 do filtro anti-fraude: o usuario ve, antes de ganhar um token, se
+    quem o emitiu ainda pode criar mais dele. Uma chamada so a Solana para todas
+    as campanhas, lida a cada pedido, porque a autoridade pode ser revogada
+    depois do registro.
+    """
+    from solders.pubkey import Pubkey
+    validos = {}
+    for m in set(mints):
+        try:
+            validos[m] = Pubkey.from_string(m)
+        except Exception:
+            pass
+    # ponytail: getMultipleAccounts aceita ate 100 contas; partir em blocos
+    # quando houver mais de 100 mints vivos.
+    try:
+        dados = chain.fetch_accounts(chain.default_rpc_url(), list(validos.values()))
+    except Exception:
+        return {}
+    # Conta de mint SPL (82 bytes): os 4 primeiros dizem se ha autoridade de emissao.
+    return {m: (int.from_bytes(d[:4], "little") != 0 if d and len(d) == 82 else None)
+            for m, d in zip(validos, dados)}
 
 
 class SolanaLinkRequest(BaseModel):

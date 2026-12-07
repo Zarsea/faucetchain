@@ -157,6 +157,32 @@ def test_mint_com_autoridade_de_congelamento_nao_registra():
     assert not existe(919), "a campanha entrou com um mint que pode ser congelado"
 
 
+def test_lista_mostra_emissao_aberta_e_token_de_teste():
+    """Passo 2: a lista diz se o emissor ainda pode criar tokens, lido da cadeia."""
+    aberto, fechado = MINT_BOM, "So11111111111111111111111111111111111111112"
+    assert registrar(aberto, conta(SPL), campaign_id=931).status_code == 200
+    assert registrar(fechado, conta(SPL), campaign_id=932).status_code == 200
+
+    m = cadeia(None)
+    # conta de mint SPL: 82 bytes, os 4 primeiros dizem se ha autoridade de emissao
+    contas = {aberto: b"\x01\x00\x00\x00" + bytes(78), fechado: bytes(82)}
+    m.fetch_accounts = lambda url, chaves: [contas.get(str(k)) for k in chaves]
+    anterior = sys.modules.get("solana_settlement")
+    sys.modules["solana_settlement"] = m
+    try:
+        corpo = cliente.get("/api/solana/campaigns").json()
+        m.fetch_accounts = lambda url, chaves: (_ for _ in ()).throw(RuntimeError("fora do ar"))
+        mudo = cliente.get("/api/solana/campaigns").json()
+    finally:
+        sys.modules["solana_settlement"] = anterior
+    por_id = {c["campaign_id"]: c for c in corpo["campaigns"]}
+    assert por_id[931]["mint_authority_active"] is True
+    assert por_id[932]["mint_authority_active"] is False
+    assert corpo["test_network"] is True and por_id[931]["test_token"] is True
+    # cadeia muda nao vira "fechada": fica None, desconhecido
+    assert all(c["mint_authority_active"] is None for c in mudo["campaigns"])
+
+
 def test_cadeia_muda_devolve_503_e_nao_registra():
     """Silêncio não é ausência -- e aceitar sem conferir foi o erro original."""
     r = registrar(MINT_BOM, None, falhar=True, campaign_id=914)

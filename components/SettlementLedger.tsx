@@ -135,7 +135,7 @@ export const SettlementLedger: React.FC = () => {
     const { tri } = useLanguage();
     // Guarda o rótulo junto do id: montar o nome aqui seria a quarta cópia da
     // mesma cadeia de fallback, e a primeira a divergir.
-    const [campaigns, setCampaigns] = useState<{ campaign_id: number; label: string }[]>([]);
+    const [campaigns, setCampaigns] = useState<{ campaign_id: number; label: string; mint_authority_active?: boolean | null; test_token?: boolean }[]>([]);
     const [selected, setSelected] = useState<number | null>(null);
     const [ledger, setLedger] = useState<Ledger | null>(null);
     const [loading, setLoading] = useState(true);
@@ -146,7 +146,7 @@ export const SettlementLedger: React.FC = () => {
             try {
                 const response = await fetch(`${API_BASE_URL}/api/solana/campaigns`);
                 const body = await response.json();
-                const lista = (body.campaigns ?? []) as { campaign_id: number; label: string }[];
+                const lista = (body.campaigns ?? []) as { campaign_id: number; label: string; mint_authority_active?: boolean | null; test_token?: boolean }[];
                 setCampaigns(lista);
                 setSelected(lista.length ? lista[lista.length - 1].campaign_id : null);
             } catch {
@@ -183,6 +183,8 @@ export const SettlementLedger: React.FC = () => {
             </div>
         );
     }
+
+    const atual = campaigns.find((c) => c.campaign_id === selected);
 
     if (campaigns.length === 0) {
         return (
@@ -238,6 +240,24 @@ export const SettlementLedger: React.FC = () => {
                                     "This mint has no Metaplex metadata, so it has no name, symbol or logo anywhere on Solana — not here, and not in the wallet of whoever receives it. Creating that metadata is the sponsor's to do; until then the address below is the only thing that identifies it.",
                                     'Este mint não tem metadados Metaplex, então não tem nome, símbolo nem logo em lugar nenhum da Solana — nem aqui, nem na carteira de quem o recebe. Criar esses metadados cabe ao patrocinador; até lá o endereço abaixo é a única coisa que o identifica.',
                                     'Este mint no tiene metadatos Metaplex, así que no tiene nombre, símbolo ni logo en ninguna parte de Solana — ni aquí, ni en la billetera de quien lo recibe. Crear esos metadatos le toca al patrocinador; hasta entonces la dirección de abajo es lo único que lo identifica.')}
+                            </p>
+                        )}
+                        {/* Passo 2 do filtro anti-fraude: o que o usuario precisa saber
+                            do token antes de gastar tempo ganhando ele. */}
+                        {atual?.test_token && (
+                            <p className="text-yellow-200/80 text-xs mt-3 max-w-2xl leading-relaxed">
+                                {tri(
+                                    'Test token: this campaign runs on Solana devnet, where tokens have no market value.',
+                                    'Token de teste: esta campanha roda na devnet da Solana, onde os tokens não têm valor de mercado.',
+                                    'Token de prueba: esta campaña corre en la devnet de Solana, donde los tokens no tienen valor de mercado.')}
+                            </p>
+                        )}
+                        {atual?.mint_authority_active && (
+                            <p className="text-yellow-200/80 text-xs mt-3 max-w-2xl leading-relaxed">
+                                {tri(
+                                    'Open supply: whoever issued this token can still create more of it, which can dilute what you earn.',
+                                    'Emissão aberta: quem emitiu este token ainda pode criar mais dele, o que pode diluir o que você ganha.',
+                                    'Emisión abierta: quien emitió este token todavía puede crear más, lo que puede diluir lo que ganas.')}
                             </p>
                         )}
                     </div>
