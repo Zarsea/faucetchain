@@ -40,3 +40,20 @@ production.
 Run it before publishing a change to the skill. The guide this skill replaces
 told developers to call `http://localhost:8000` for months after the API went
 live, and nothing failed, because nothing checked.
+
+## faucetchain-verify
+
+Checking FaucetChain from the outside before trusting it: whether a faucet covers
+what it owes, whether a campaign's vault on Solana backs its promises, and whether
+a reward batch pays who the server says. For an agent that has to decide whether
+to send users somewhere, fund a campaign, or report a number.
+
+Install it the same way as `faucetchain`. Its check is the tool itself:
+
+```bash
+pip install pycryptodome
+python skills/faucetchain-verify/verify.py batch 29
+```
+
+It asks the API only which transaction published the batch, reads the rest from
+Solana, and exits `0` verified, `1` failed, `2` inconclusive. Read-only.
