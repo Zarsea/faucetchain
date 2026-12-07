@@ -229,9 +229,9 @@ export const WalletButton: React.FC<{ onNavigate?: (aba: string) => void }> = ({
                                     <ShieldCheckIcon className="w-4 h-4" />
                                 </button>
                                 <button
-                                    onClick={() => { setAberto(false); logout(); }}
-                                    className="p-2 rounded-lg text-brand-muted hover:text-brand-error hover:bg-brand-error/10 transition-colors"
-                                    title={tt('Disconnect', 'Desconectar')}
+                                    onClick={() => setAberto(false)}
+                                    className="p-2 rounded-lg text-brand-muted hover:text-white hover:bg-brand-bg/60 transition-colors"
+                                    title={tt('Close', 'Fechar')}
                                 >
                                     <XMarkIcon className="w-4 h-4" />
                                 </button>
@@ -362,6 +362,14 @@ export const WalletButton: React.FC<{ onNavigate?: (aba: string) => void }> = ({
                                 </div>
                             </div>
                         )}
+                        {/* Sair tem texto, nao so icone: o X do topo parecia "fechar" e
+                            ninguem achava o logout. */}
+                        <button
+                            onClick={() => { setAberto(false); logout(); }}
+                            className="mt-3 w-full min-h-[40px] rounded-xl border border-brand-error/40 text-xs font-bold uppercase tracking-widest text-brand-error hover:bg-brand-error/10 transition-colors"
+                        >
+                            {tt('Disconnect', 'Desconectar')}
+                        </button>
                     </div>
                 </div>,
                 document.body
