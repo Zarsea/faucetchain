@@ -183,6 +183,54 @@ def test_lista_mostra_emissao_aberta_e_token_de_teste():
     assert all(c["mint_authority_active"] is None for c in mudo["campaigns"])
 
 
+def test_token_que_se_chama_usdc_sem_ser_usdc_nao_registra():
+    """Passo 5: a carteira mostra o nome, nao o endereco."""
+    anterior = sys.modules.get("solana_settlement")
+    m = cadeia(conta(SPL))
+    m.mint_metadata = lambda url, mint: {"name": "USD Coin", "symbol": "usdc"}
+    sys.modules["solana_settlement"] = m
+    try:
+        r = cliente.post("/api/solana/campaign", headers=CABECALHO, json={
+            "campaign_id": 941, "sponsor": PATROCINADOR, "mint": MINT_RUIM})
+        # o USDC verdadeiro, com o mesmo nome, entra
+        ok = cliente.post("/api/solana/campaign", headers=CABECALHO, json={
+            "campaign_id": 942, "sponsor": PATROCINADOR, "mint": MINT_BOM})
+    finally:
+        if anterior is None:
+            sys.modules.pop("solana_settlement", None)
+        else:
+            sys.modules["solana_settlement"] = anterior
+    assert r.status_code == 400, f"HTTP {r.status_code}: {r.text}"
+    assert "calls itself USDC" in r.json()["detail"]
+    assert not existe(941)
+    assert ok.status_code == 200, ok.text
+    # nomes parecidos mas diferentes nao sao imitacao
+    assert srv.token_imitado(MINT_RUIM, {"name": "StableCoin Test", "symbol": "USDCT"}) is None
+    assert srv.token_imitado(MINT_RUIM, None) is None
+
+
+def test_concentracao_ignora_o_cofre_e_falha_vira_none():
+    """Passo 5: a maior conta fora do cofre; cadeia muda nao vira numero."""
+    m = types.ModuleType("cadeia_falsa")
+    respostas = {
+        "getTokenLargestAccounts": {"value": [{"address": "COFRE", "amount": "900"},
+                                              {"address": "BALEIA", "amount": "60"},
+                                              {"address": "outro", "amount": "40"}]},
+        "getTokenSupply": {"value": {"amount": "1000"}},
+    }
+    m.rpc = lambda url, metodo, params: respostas[metodo]
+    srv._CONCENTRACAO.clear()
+    c = srv.concentracao_do_token(m, "u", "MINTX", "COFRE")
+    assert c == {"top_account": "BALEIA", "top_share": 0.06}, c
+
+    def cai(url, metodo, params):
+        raise RuntimeError("429")
+    m.rpc = cai
+    assert srv.concentracao_do_token(m, "u", "MINTY", "COFRE") is None
+    # o que foi lido fica 10 min em cache, sem nova chamada
+    assert srv.concentracao_do_token(m, "u", "MINTX", "COFRE")["top_account"] == "BALEIA"
+
+
 def test_cadeia_muda_devolve_503_e_nao_registra():
     """Silêncio não é ausência -- e aceitar sem conferir foi o erro original."""
     r = registrar(MINT_BOM, None, falhar=True, campaign_id=914)

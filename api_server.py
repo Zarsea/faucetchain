@@ -8018,7 +8018,51 @@ def conferir_mint_na_cadeia(mint: str) -> dict:
                    "freeze the tokens in a user's wallet after they withdraw. Revoke "
                    "it (spl-token authorize <mint> freeze --disable) and register again.")
 
+    # Um token que se chama USDC sem ser o USDC engana quem recebe: a carteira
+    # mostra o nome dos metadados, nao o endereco. Sem metadados nao e imitacao.
+    try:
+        from solders.pubkey import Pubkey
+        meta = chain.mint_metadata(rpc_url, Pubkey.from_string(mint))
+    except Exception:
+        meta = None
+    imitado = token_imitado(mint, meta)
+    if imitado:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{mint} calls itself {imitado} but is not the {imitado} mint. "
+                   "A wallet shows the name, not the address, so users would think "
+                   "they earned the real token.")
+
     return {"decimals": parsed["info"].get("decimals"), "owner": dono}
+
+
+# Os mints verdadeiros dos tokens que um golpe imitaria, mainnet e devnet.
+# ponytail: lista fixa e comparacao exata do simbolo/nome normalizado; "USDC.e"
+# ou "U5DC" passam. Ampliar a lista ou comparar por semelhanca se aparecer caso.
+TOKENS_CONHECIDOS = {
+    "USDC": {"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+             "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"},
+    "USDT": {"Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"},
+    "SOL": {"So11111111111111111111111111111111111111112"},
+    "JUP": {"JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"},
+    "BONK": {"DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"},
+    "CLAIM": {"9yWq9XiWh5Ct29VcviAsT4WoGPEVwKc4jeJVNrdMZVzg"},
+}
+# nomes por extenso que apontam para o mesmo simbolo
+_NOMES_CONHECIDOS = {"USDCOIN": "USDC", "TETHERUSD": "USDT", "TETHER": "USDT",
+                     "WRAPPEDSOL": "SOL", "WSOL": "SOL", "SOLANA": "SOL", "JUPITER": "JUP"}
+
+
+def token_imitado(mint: str, meta: Optional[dict]) -> Optional[str]:
+    """O simbolo conhecido que este mint imita, ou None."""
+    if not meta:
+        return None
+    for campo in (meta.get("symbol"), meta.get("name")):
+        chave = "".join(ch for ch in (campo or "").upper() if ch.isalnum())
+        chave = _NOMES_CONHECIDOS.get(chave, chave)
+        if chave in TOKENS_CONHECIDOS and mint not in TOKENS_CONHECIDOS[chave]:
+            return chave
+    return None
 
 
 @app.post("/api/solana/campaign")
@@ -10318,6 +10362,7 @@ async def get_campaign_ledger(campaign_id: int):
         except Exception as e:
             audit_logger.warning(f"Could not read token metadata for campaign {campaign_id}: {e}")
             result["token"] = None
+        result["concentration"] = concentracao_do_token(chain, rpc_url, registered[1], str(vault))
         for item, data, address in zip(off_chain, accounts[1:], roots):
             item["address"] = str(address)
             item["on_chain"] = chain.decode_reward_root(data) if data else None
@@ -10331,6 +10376,39 @@ async def get_campaign_ledger(campaign_id: int):
         return result
     finally:
         conn.close()
+
+
+_CONCENTRACAO: dict = {}
+
+
+def concentracao_do_token(chain, rpc_url: str, mint: str, vault: str) -> Optional[dict]:
+    """Quanto do supply esta na maior conta de token fora do cofre da campanha.
+
+    Passo 5 do filtro anti-fraude, so aviso: uma conta com metade do supply pode
+    despejar e derrubar o preco do que o usuario ganhou. Nao recusa campanha,
+    porque pool de liquidez e cofre de vesting tambem concentram, e a cadeia nao
+    diz qual e qual. None quando nao deu para ler -- a devnet publica responde
+    429 a getTokenLargestAccounts com frequencia.
+    """
+    # ponytail: cache em memoria de 10 min por mint, por processo; falha nao entra
+    # no cache. Trocar por cache compartilhado se houver mais de um processo.
+    guardado = _CONCENTRACAO.get(mint)
+    if guardado and _time.time() - guardado[0] < 600:
+        return guardado[1]
+    try:
+        maiores = chain.rpc(rpc_url, "getTokenLargestAccounts", [mint])["value"]
+        supply = int(chain.rpc(rpc_url, "getTokenSupply", [mint])["value"]["amount"])
+    except Exception as e:
+        audit_logger.warning(f"Could not read holders of {mint}: {e}")
+        return None
+    fora = [a for a in maiores if a.get("address") != vault]
+    resposta = None
+    if supply > 0 and fora:
+        topo = max(fora, key=lambda a: int(a["amount"]))
+        resposta = {"top_account": topo["address"],
+                    "top_share": round(int(topo["amount"]) / supply, 4)}
+    _CONCENTRACAO[mint] = (_time.time(), resposta)
+    return resposta
 
 
 def _collected_from_chain(c, chain, off_chain: list, dados_das_raizes: list,

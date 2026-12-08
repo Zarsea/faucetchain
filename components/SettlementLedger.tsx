@@ -90,6 +90,8 @@ interface Ledger {
     collected_recipients: number | null;
     on_chain: CampaignState | null;
     token?: TokenMeta | null;
+    // maior conta de token fora do cofre; null quando a Solana nao respondeu
+    concentration?: { top_account: string; top_share: number } | null;
 }
 
 const EXPLORER = 'https://explorer.solana.com';
@@ -250,6 +252,15 @@ export const SettlementLedger: React.FC = () => {
                                     'Test token: this campaign runs on Solana devnet, where tokens have no market value.',
                                     'Token de teste: esta campanha roda na devnet da Solana, onde os tokens não têm valor de mercado.',
                                     'Token de prueba: esta campaña corre en la devnet de Solana, donde los tokens no tienen valor de mercado.')}
+                            </p>
+                        )}
+                        {/* ponytail: limite fixo de 50%; virar decisao do operador se precisar */}
+                        {ledger?.concentration && ledger.concentration.top_share >= 0.5 && (
+                            <p className="text-yellow-200/80 text-xs mt-3 max-w-2xl leading-relaxed">
+                                {tri(
+                                    `Concentrated supply: one account outside the vault holds ${(ledger.concentration.top_share * 100).toFixed(0)}% of this token. If it sells, the price of what you earn can fall.`,
+                                    `Supply concentrado: uma conta fora do cofre tem ${(ledger.concentration.top_share * 100).toFixed(0)}% deste token. Se ela vender, o preço do que você ganha pode cair.`,
+                                    `Suministro concentrado: una cuenta fuera de la bóveda tiene el ${(ledger.concentration.top_share * 100).toFixed(0)}% de este token. Si vende, el precio de lo que ganas puede caer.`)}
                             </p>
                         )}
                         {atual?.mint_authority_active && (
