@@ -32,6 +32,9 @@ jobs:
       - name: Sequencer security checks
         run: python tests/test_security_fixes.py
 
+      - name: The site route serves nothing outside dist/
+        run: python tests/test_spa_path_traversal.py
+
       - name: No route changes state without a reason to trust its caller
         run: python test_endpoint_inventory.py
 

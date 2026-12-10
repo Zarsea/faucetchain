@@ -11353,8 +11353,11 @@ if os.path.isdir("dist"):
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API endpoint not found")
             
-        file_path = f"dist/{full_path}"
-        if os.path.isfile(file_path) and not os.path.isdir(file_path):
+        # SEC-001: "/..%2Fblockchain.db" chegava aqui como "../blockchain.db" e servia o banco.
+        # Só serve o que, resolvido, continua dentro de dist/.
+        raiz = os.path.realpath("dist")
+        file_path = os.path.realpath(os.path.join(raiz, full_path))
+        if file_path.startswith(raiz + os.sep) and os.path.isfile(file_path):
             return FileResponse(file_path)
             
         return FileResponse("dist/index.html")
