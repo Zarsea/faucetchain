@@ -110,7 +110,7 @@ export const WalletExplorer: React.FC = () => {
     const formatNumber = (n: number) => {
         if (n >= 1000000) return (n / 1000000).toFixed(2) + 'M';
         if (n >= 1000) return (n / 1000).toFixed(2) + 'K';
-        return n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+        return numeroLocal(n, { maximumFractionDigits: 4 });
     };
 
     return (
@@ -371,7 +371,7 @@ export const WalletExplorer: React.FC = () => {
                                                 </td>
                                                 <td className="px-6 py-3.5 text-right">
                                                     <span className="font-mono text-xs font-bold text-white">
-                                                        {tx.value?.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}
+                                                        {numeroLocal(tx.value, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}
                                                     </span>
                                                     <span className={`text-[9px] font-bold uppercase tracking-widest ml-1.5 ${tx.tx_type === 'CLAIM' ? 'text-brand-primary' : tx.tx_type === 'MINING_FEE' ? 'text-brand-accent' : 'text-brand-success'}`}>
                                                         {tx.tx_type || 'TX'}

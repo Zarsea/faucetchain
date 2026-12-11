@@ -393,7 +393,7 @@ const cooldownRestante = (next: number | null): string => {
 
 const formataCobertura = (c: number): string =>
     c >= 10
-        ? `${c.toLocaleString(undefined, { maximumFractionDigits: 0 })}×`
+        ? `${numeroLocal(c, { maximumFractionDigits: 0 })}×`
         : `${(c * 100).toFixed(0)}%`;
 
     const totalLiquidity = faucets.reduce((acc, f) => acc + f.liquidity, 0);
@@ -517,7 +517,7 @@ const formataCobertura = (c: number): string =>
     const btnDanger = `${btn} border-brand-error/40 bg-brand-error/10 text-red-300 hover:bg-brand-error/20`;
     const field = "w-full bg-brand-bg border border-brand-border rounded-lg px-3 py-2.5 text-sm text-brand-secondary placeholder:text-brand-muted/80 focus:outline-none focus:border-brand-primary";
     const claimLink = `inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md border border-brand-primary/40 text-brand-primary hover:bg-brand-primary/10 whitespace-nowrap ${focusRing}`;
-    const fmt2 = (n: number) => n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const fmt2 = (n: number) => numeroLocal(n, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const networkCoverage = totalOwed > 0 ? totalDeclared / totalOwed : null;
 
     // Sem conta conectada o painel não abre.
@@ -589,12 +589,12 @@ const formataCobertura = (c: number): string =>
                                                 <p className="text-brand-muted text-[11px] mt-0.5">
                                                     {f.coverage === null
                                                         ? 'nothing owed yet'
-                                                        : `owes ${f.owed.toLocaleString(undefined, {maximumFractionDigits: 2})} · ${formataCobertura(f.coverage)} covered`}
+                                                        : `owes ${numeroLocal(f.owed, {maximumFractionDigits: 2})} · ${formataCobertura(f.coverage)} covered`}
                                                 </p>
                                             </div>
                                         </div>
                                         <p className="font-mono tabular-nums text-brand-secondary text-xs whitespace-nowrap">
-                                            {f.liquidity.toLocaleString(undefined, {maximumFractionDigits: 2})} <span className="text-brand-muted">CLAIM</span>
+                                            {numeroLocal(f.liquidity, {maximumFractionDigits: 2})} <span className="text-brand-muted">CLAIM</span>
                                         </p>
                                     </div>
                                 ))}
@@ -660,7 +660,7 @@ const formataCobertura = (c: number): string =>
                                 {loading ? "…" : fmt2(totalLiquidity)}
                             </p>
                             <p className="mt-1 text-xs text-brand-muted leading-relaxed">
-                                $CLAIM free · {totalDeclared.toLocaleString(undefined, {maximumFractionDigits: 0})} escrowed by {declaredCount} · {totalOwed.toLocaleString(undefined, {maximumFractionDigits: 2})} owed
+                                $CLAIM free · {numeroLocal(totalDeclared, {maximumFractionDigits: 0})} escrowed by {declaredCount} · {numeroLocal(totalOwed, {maximumFractionDigits: 2})} owed
                             </p>
                             <CoverageBar coverage={networkCoverage} className="mt-3" />
                             {shortCount > 0 && (
@@ -822,7 +822,7 @@ const formataCobertura = (c: number): string =>
                                                     <p className="text-brand-muted text-[11px] mt-0.5">nothing owed yet</p>
                                                 ) : (
                                                     <p className={`text-[11px] font-medium mt-0.5 ${faucet.coverage >= 1 ? 'text-brand-success' : 'text-brand-warn'}`}>
-                                                        owes {faucet.owed.toLocaleString(undefined, {maximumFractionDigits: 2})} · {formataCobertura(faucet.coverage)} escrowed
+                                                        owes {numeroLocal(faucet.owed, {maximumFractionDigits: 2})} · {formataCobertura(faucet.coverage)} escrowed
                                                     </p>
                                                 )}
                                                 <CoverageBar coverage={faucet.coverage} className="mt-1.5 ml-auto" />
@@ -949,19 +949,19 @@ const formataCobertura = (c: number): string =>
                                                 <div className={well}>
                                                     <p className={label}>Free</p>
                                                     <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-brand-secondary">
-                                                        {f.liquidity.toLocaleString(undefined, {maximumFractionDigits: 2})}
+                                                        {numeroLocal(f.liquidity, {maximumFractionDigits: 2})}
                                                     </p>
                                                 </div>
                                                 <div className={well}>
                                                     <p className={label}>Escrowed</p>
                                                     <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-brand-secondary">
-                                                        {f.reserve > 0 ? f.reserve.toLocaleString(undefined, {maximumFractionDigits: 2}) : "—"}
+                                                        {f.reserve > 0 ? numeroLocal(f.reserve, {maximumFractionDigits: 2}) : "—"}
                                                     </p>
                                                 </div>
                                                 <div className={`${well} col-span-2`}>
                                                     <p className={label}>{tri('Owed to users', 'Devido aos usuários', 'Adeudado a los usuarios')}</p>
                                                     <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-brand-secondary">
-                                                        {f.owed.toLocaleString(undefined, {maximumFractionDigits: 4})}
+                                                        {numeroLocal(f.owed, {maximumFractionDigits: 4})}
                                                         <span className="font-sans text-[11px] font-normal text-brand-muted ml-2">
                                                             measured in the ledger, not declared
                                                         </span>
@@ -1028,7 +1028,7 @@ const formataCobertura = (c: number): string =>
                                                             {tri('Release the surplus', 'Soltar o excedente',
                                                                  'Soltar el excedente')}
                                                             <span className="block text-[10px] font-normal text-brand-muted font-mono">
-                                                                {Math.max(f.reserve - f.owed, 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} livres
+                                                                {numeroLocal(Math.max(f.reserve - f.owed, 0), { maximumFractionDigits: 2 })} livres
                                                             </span>
                                                         </button>
                                                         <button

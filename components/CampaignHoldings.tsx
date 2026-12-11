@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { API_BASE_URL } from '../apiConfig';
-import { useLanguage } from './LanguageContext';
+import { useLanguage, numeroLocal } from './LanguageContext';
 
 /**
  * O que este usuário ganhou de campanha, e onde cada parte está.
@@ -61,7 +61,7 @@ const accountUrl = (address: string) => `${EXPLORER}/address/${address}?cluster=
 const short = (v: string) => (v.length > 14 ? `${v.slice(0, 5)}…${v.slice(-5)}` : v);
 
 const fmt = (raw: number, decimals: number) =>
-    (raw / 10 ** decimals).toLocaleString(undefined, {
+    numeroLocal((raw / 10 ** decimals), {
         minimumFractionDigits: 2,
         maximumFractionDigits: 6,
     });

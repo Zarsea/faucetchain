@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { SectionCard } from './SectionCard';
 import { ArrowUpRightIcon, CubeIcon, LoadingIcon, ShieldCheckIcon } from './IconComponents';
 import { API_BASE_URL } from '../apiConfig';
-import { useLanguage } from './LanguageContext';
+import { useLanguage, numeroLocal } from './LanguageContext';
 
 interface RootState {
     index: number;
@@ -100,7 +100,7 @@ const UNIT = 1_000_000;
 const txUrl = (signature: string) => `${EXPLORER}/tx/${signature}?cluster=devnet`;
 const accountUrl = (address: string) => `${EXPLORER}/address/${address}?cluster=devnet`;
 
-const amount = (value: number) => (value / UNIT).toLocaleString(undefined, {
+const amount = (value: number) => numeroLocal((value / UNIT), {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
 });

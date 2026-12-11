@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { XMarkIcon, SparklesIcon, SignalIcon, WalletIcon } from './IconComponents';
 import { API_BASE_URL } from '../apiConfig';
-import { dataHoraLocal, useLanguage } from './LanguageContext';
+import { dataHoraLocal, useLanguage, numeroLocal } from './LanguageContext';
 
 interface TransactionDetailsModalProps {
     txHash: string | null;
@@ -135,7 +135,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
                                 <div className="flex flex-col items-center flex-shrink-0 relative z-10">
                                     <span className="text-[10px] font-black text-brand-primary uppercase tracking-widest mb-1">Value</span>
                                     <span className="text-2xl font-black text-white font-mono">
-                                        {txData.value?.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}
+                                        {numeroLocal(txData.value, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}
                                     </span>
                                     <span className="text-[10px] text-brand-primary font-bold">$CLAIM</span>
                                 </div>

@@ -124,7 +124,7 @@ const ConsensusDistributionWidget = () => {
                         <div className="flex justify-between items-end mb-2 relative z-10">
                             <div>
                                 <span className="text-xs text-brand-secondary font-bold uppercase tracking-wider block mb-1">{item.label}</span>
-                                <span className="text-xl font-black text-white font-mono">{item.extracted.toLocaleString(undefined, {maximumFractionDigits: 2})}</span>
+                                <span className="text-xl font-black text-white font-mono">{numeroLocal(item.extracted, {maximumFractionDigits: 2})}</span>
                             </div>
                             <div className="text-right">
                                 <span className="text-[10px] text-brand-muted uppercase block">Allocation Limit</span>
