@@ -231,6 +231,94 @@ def test_concentracao_ignora_o_cofre_e_falha_vira_none():
     assert srv.concentracao_do_token(m, "u", "MINTX", "COFRE")["top_account"] == "BALEIA"
 
 
+def jupiter(preco=1.0, recebe_usdc=99.0, fora=False):
+    """Jupiter falsa: preco do token e quantos USDC voltam da venda de US$ 100."""
+    def falsa(caminho, params):
+        if fora:
+            raise RuntimeError("jupiter fora do ar")
+        if caminho == "/price/v3":
+            return {params["ids"]: {"usdPrice": preco, "decimals": 6}} if preco else {}
+        return {"outAmount": str(int(recebe_usdc * 1e6))}
+    return falsa
+
+
+def na_mainnet(valor=None):
+    m = cadeia(valor if valor is not None else conta(SPL))
+    m.default_rpc_url = lambda: "https://mainnet.fake"
+    return m
+
+
+def test_mainnet_recusa_token_sem_mercado_ou_com_pool_rasa():
+    """Passo 3: vender US$ 100 tem de render ao menos US$ 95 em USDC."""
+    anterior_mod, anterior_jup = sys.modules.get("solana_settlement"), srv._jupiter
+    sys.modules["solana_settlement"] = na_mainnet()
+    try:
+        respostas = {}
+        for cid, falsa in ((951, jupiter(preco=None)), (952, jupiter(recebe_usdc=90)),
+                           (953, jupiter(fora=True)), (954, jupiter(recebe_usdc=0)),
+                           (955, jupiter(recebe_usdc=96))):
+            srv._PRECO_USD.clear()
+            srv._jupiter = falsa
+            respostas[cid] = cliente.post("/api/solana/campaign", headers=CABECALHO, json={
+                "campaign_id": cid, "sponsor": PATROCINADOR, "mint": MINT_RUIM})
+    finally:
+        srv._jupiter = anterior_jup
+        sys.modules["solana_settlement"] = anterior_mod
+    assert respostas[951].status_code == 400 and "no price" in respostas[951].json()["detail"]
+    assert respostas[952].status_code == 400 and "10% loss" in respostas[952].json()["detail"]
+    assert respostas[953].status_code == 503, "Jupiter muda nao pode virar aprovacao"
+    assert respostas[954].status_code == 400 and "no route" in respostas[954].json()["detail"]
+    assert respostas[955].status_code == 200, respostas[955].text
+    assert not any(existe(c) for c in (951, 952, 953, 954)) and existe(955)
+
+
+def test_checagem_diaria_pausa_e_retoma_sem_pausar_por_falha_nossa():
+    """Passo 3: perdeu mercado, para de creditar; voltou, volta sozinha."""
+    assert registrar(MINT_BOM, conta(SPL), campaign_id=961).status_code == 200
+    anterior_mod, anterior_jup = sys.modules.get("solana_settlement"), srv._jupiter
+    sys.modules["solana_settlement"] = na_mainnet()
+
+    def rodar(falsa):
+        srv._PRECO_USD.clear()
+        srv._jupiter = falsa
+        return srv.checar_liquidez_das_campanhas(pausa=0)
+
+    def recusa_do_credito():
+        conn = srv.get_db_connection()
+        try:
+            return srv._campaign_quote(conn.cursor(), 961, 0, write=False)[1]
+        finally:
+            conn.close()
+    try:
+        assert rodar(jupiter(recebe_usdc=50)).get(961) == "paused"
+        assert recusa_do_credito()["reason"] == "liquidity_paused"
+        lista = {c["campaign_id"]: c for c in cliente.get("/api/solana/campaigns").json()["campaigns"]}
+        assert "50% loss" in lista[961]["liquidity_reason"]
+        assert 961 not in rodar(jupiter(fora=True)), "Jupiter fora do ar mudou o estado"
+        assert recusa_do_credito()["reason"] == "liquidity_paused"
+        assert rodar(jupiter(recebe_usdc=99)).get(961) == "resumed"
+        r = recusa_do_credito()
+        assert r is None or r["reason"] != "liquidity_paused", r
+    finally:
+        srv._jupiter = anterior_jup
+        sys.modules["solana_settlement"] = anterior_mod
+
+
+def test_clique_em_dolar():
+    """Passo 4: 0,5 token a US$ 2 vale US$ 1; sem preco ou Jupiter fora, None."""
+    anterior = srv._jupiter
+    try:
+        srv._PRECO_USD.clear()
+        srv._jupiter = jupiter(preco=2.0)
+        assert srv.usd_por_clique("MINTZ", 500_000) == 1.0
+        srv._PRECO_USD.clear()
+        srv._jupiter = jupiter(fora=True)
+        assert srv.usd_por_clique("MINTZ", 500_000) is None
+        assert srv.usd_por_clique(None, 500_000) is None
+    finally:
+        srv._jupiter = anterior
+
+
 def test_cadeia_muda_devolve_503_e_nao_registra():
     """Silêncio não é ausência -- e aceitar sem conferir foi o erro original."""
     r = registrar(MINT_BOM, None, falhar=True, campaign_id=914)

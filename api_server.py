@@ -2189,6 +2189,8 @@ async def my_campaigns(x_api_key: Optional[str] = Header(None)):
             (faucet_wallet.lower(),))
         linhas = c.fetchall()
 
+        import solana_settlement as chain
+        mainnet = "mainnet" in chain.default_rpc_url()
         saida = []
         for r in linhas:
             pago, recusa = _campaign_quote(c, r["campaign_id"], now, write=False)
@@ -2204,6 +2206,9 @@ async def my_campaigns(x_api_key: Optional[str] = Header(None)):
                 "decimals": r["decimals"],
                 "funding": orc["funding"] if orc else None,
                 "per_click_estimate": pago["to_user"] if pago else 0,
+                # Passo 4: o mesmo clique em dolar, pelo preco da Jupiter. None na
+                # devnet (token de teste nao vale nada) ou quando nao ha preco.
+                "per_click_usd": usd_por_clique(r["mint"], pago["to_user"]) if pago and mainnet else None,
                 # Na menor unidade, como `per_click_estimate`, para a torneira
                 # dividir os dois pela mesma potencia de dez.
                 #
@@ -7615,7 +7620,10 @@ def init_settlement_tables():
     # Aposentar nao apaga: a campanha continua respondendo por id direto, e
     # some das listas. Apagar uma campanha que ja pagou alguem arrancaria o
     # contexto de uma recompensa que continua existindo.
-    for coluna in ("retired_at INTEGER", "retired_reason TEXT"):
+    # liquidity_*: pausa do filtro de liquidez (ver conferir_liquidez). Diferente
+    # de aposentar, volta sozinha quando o token tiver mercado de novo.
+    for coluna in ("retired_at INTEGER", "retired_reason TEXT",
+                   "liquidity_paused_at INTEGER", "liquidity_reason TEXT"):
         try:
             c.execute(f"ALTER TABLE settlement_campaigns ADD COLUMN {coluna}")
         except sqlite3.OperationalError:
@@ -8033,7 +8041,167 @@ def conferir_mint_na_cadeia(mint: str) -> dict:
                    "A wallet shows the name, not the address, so users would think "
                    "they earned the real token.")
 
+    # Passo 3: na mainnet, o token tem de ter onde ser vendido. Na devnet a
+    # Jupiter nao tem nada, e o aviso "Test token" ja diz que nao vale.
+    if "mainnet" in rpc_url:
+        try:
+            motivo = conferir_liquidez(mint)
+        except Exception as e:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Could not reach Jupiter to check liquidity: {e}. Try again later.")
+        if motivo:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{mint}: {motivo}. A reward nobody can sell only wastes the user's time.")
+
     return {"decimals": parsed["info"].get("decimals"), "owner": dono}
+
+
+# ─── Passos 3 e 4 do filtro: liquidez pela Jupiter, so na mainnet ────────────
+# Decidido em 11/12/2026: vender o equivalente a US$ 100 nao pode render menos
+# de US$ 95 em USDC (5% de impacto). Sem preco, sem rota ou acima disso, a
+# campanha nao registra. Se uma campanha aprovada cair depois, a checagem diaria
+# a pausa: para de creditar, o ja ganho continua sacavel, e ela volta sozinha
+# quando passar de novo.
+#
+# O impacto e calculado aqui (US$ 100 contra os USDC da cotacao), e nao lido do
+# priceImpactPct, cuja unidade a documentacao nao deixa clara. Inclui as taxas
+# das pools, o que erra para o lado da recusa.
+JUPITER_URL = os.getenv("JUPITER_API_URL", "https://api.jup.ag")
+USDC_MAINNET = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+LIQUIDEZ_VENDA_USD = 100.0
+LIQUIDEZ_IMPACTO_MAX = 0.05
+LIQUIDEZ_CHECK_SECONDS = 24 * 3600
+_PRECO_USD: Dict[str, tuple] = {}
+
+
+def _jupiter(caminho: str, params: dict) -> dict:
+    import httpx
+    # Sem chave a Jupiter aceita 30 pedidos por minuto; JUPITER_API_KEY sobe isso.
+    chave = os.getenv("JUPITER_API_KEY")
+    r = httpx.get(f"{JUPITER_URL}{caminho}", params=params, timeout=10,
+                  headers={"x-api-key": chave} if chave else {})
+    r.raise_for_status()
+    return r.json()
+
+
+def preco_usd(mint: str) -> Optional[tuple]:
+    """(preco em dolar, decimais) pela Jupiter, 5 min em cache.
+
+    None quando a Jupiter nao conhece o token: ela simplesmente omite o mint da
+    resposta. Excecao quando ela nao responde -- quem chama decide o que fazer.
+    """
+    agora = _time.time()
+    guardado = _PRECO_USD.get(mint)
+    if guardado and agora - guardado[1] < 300:
+        return guardado[0]
+    dado = _jupiter("/price/v3", {"ids": mint}).get(mint)
+    valor = (float(dado["usdPrice"]), int(dado.get("decimals") or 0)) \
+        if dado and dado.get("usdPrice") else None
+    _PRECO_USD[mint] = (valor, agora)
+    return valor
+
+
+def conferir_liquidez(mint: str) -> Optional[str]:
+    """None se dá para vender US$ 100 deste token por USDC perdendo até 5%;
+    senão, o motivo. Exceção se a Jupiter não respondeu."""
+    if mint == USDC_MAINNET:
+        return None
+    preco = preco_usd(mint)
+    if not preco:
+        return "Jupiter has no price for this token, so there is no market to sell it into"
+    usd, decimais = preco
+    quantia = max(1, int(LIQUIDEZ_VENDA_USD / usd * 10 ** decimais))
+    try:
+        cotacao = _jupiter("/swap/v2/order", {
+            "inputMint": mint, "outputMint": USDC_MAINNET, "amount": str(quantia)})
+    except Exception as e:
+        codigo = getattr(getattr(e, "response", None), "status_code", None)
+        if codigo and 400 <= codigo < 500 and codigo != 429:
+            cotacao = {}          # a Jupiter recusou a rota: e o mesmo que nao ter
+        else:
+            raise
+    recebe = int(cotacao.get("outAmount") or 0) / 1e6
+    if recebe <= 0:
+        return f"Jupiter finds no route to sell {LIQUIDEZ_VENDA_USD:.0f} USD of this token for USDC"
+    impacto = 1 - recebe / LIQUIDEZ_VENDA_USD
+    if impacto > LIQUIDEZ_IMPACTO_MAX:
+        return (f"Selling {LIQUIDEZ_VENDA_USD:.0f} USD of this token returns {recebe:.2f} USDC, "
+                f"a {impacto:.0%} loss (the limit is {LIQUIDEZ_IMPACTO_MAX:.0%})")
+    return None
+
+
+def checar_liquidez_das_campanhas(pausa: float = 2.5) -> dict:
+    """A checagem diaria. Devolve {campaign_id: "paused" | "resumed"}.
+
+    Jupiter fora do ar NAO pausa ninguem: a falha e nossa, nao do token.
+    """
+    import solana_settlement as chain
+    if "mainnet" not in chain.default_rpc_url():
+        return {}
+    conn = get_db_connection()
+    mudou = {}
+    try:
+        linhas = conn.execute(
+            "SELECT campaign_id, mint, liquidity_paused_at FROM settlement_campaigns "
+            "WHERE retired_at IS NULL").fetchall()
+        for i, r in enumerate(linhas):
+            if i and pausa:
+                _time.sleep(pausa)   # 2 pedidos por campanha, 30 por minuto sem chave
+            try:
+                motivo = conferir_liquidez(r["mint"])
+            except Exception as e:
+                audit_logger.warning("liquidity check skipped for campaign %s: %r",
+                                     r["campaign_id"], e)
+                continue
+            if motivo:
+                if not r["liquidity_paused_at"]:
+                    mudou[r["campaign_id"]] = "paused"
+                    audit_logger.warning("LIQUIDITY PAUSE campaign %s: %s",
+                                         r["campaign_id"], motivo)
+                conn.execute(
+                    "UPDATE settlement_campaigns SET liquidity_reason = ?, "
+                    "liquidity_paused_at = COALESCE(liquidity_paused_at, ?) "
+                    "WHERE campaign_id = ?",
+                    (motivo, int(_time.time()), r["campaign_id"]))
+            elif r["liquidity_paused_at"]:
+                mudou[r["campaign_id"]] = "resumed"
+                audit_logger.warning("liquidity back, campaign %s resumed", r["campaign_id"])
+                conn.execute(
+                    "UPDATE settlement_campaigns SET liquidity_paused_at = NULL, "
+                    "liquidity_reason = NULL WHERE campaign_id = ?", (r["campaign_id"],))
+        conn.commit()
+    finally:
+        conn.close()
+    return mudou
+
+
+async def _laco_liquidez():
+    while True:
+        try:
+            await asyncio.to_thread(checar_liquidez_das_campanhas)
+        except Exception as e:
+            audit_logger.warning("liquidity check failed: %r", e)
+        await asyncio.sleep(LIQUIDEZ_CHECK_SECONDS)
+
+
+@app.on_event("startup")
+async def startup_liquidity_check():
+    asyncio.create_task(_laco_liquidez())
+
+
+def usd_por_clique(mint: Optional[str], unidades: int) -> Optional[float]:
+    """Passo 4: quanto vale um clique em dolar. None na devnet ou sem preco."""
+    if not mint or not unidades:
+        return None
+    try:
+        preco = preco_usd(mint)
+    except Exception:
+        return None
+    if not preco:
+        return None
+    return round(unidades / 10 ** preco[1] * preco[0], 6)
 
 
 # Os mints verdadeiros dos tokens que um golpe imitaria, mainnet e devnet.
@@ -8449,7 +8617,8 @@ async def list_campaigns(include_retired: bool = False):
     c = conn.cursor()
     c.execute(
         """SELECT sc.campaign_id, sc.sponsor, sc.mint, sc.registered_at, sc.name,
-                  sc.retired_at, sc.retired_reason, t.name, t.symbol
+                  sc.retired_at, sc.retired_reason, t.name, t.symbol,
+                  sc.liquidity_paused_at, sc.liquidity_reason
              FROM settlement_campaigns sc
              LEFT JOIN token_registry t ON t.mint = sc.mint
             ORDER BY sc.campaign_id"""
@@ -8481,6 +8650,8 @@ async def list_campaigns(include_retired: bool = False):
             # usuario ganhou. None: a cadeia nao respondeu, nao e "fechada".
             "mint_authority_active": emissao.get(r["mint"]),
             "test_token": rede_de_teste,
+            "liquidity_paused_at": r["liquidity_paused_at"],
+            "liquidity_reason": r["liquidity_reason"],
         })
     return {"campaigns": saida, "include_retired": include_retired,
             "test_network": rede_de_teste}
@@ -9509,11 +9680,15 @@ def _campaign_quote(c, campaign_id: int, now: int, write: bool = True):
     #
     # O diagnostico estava certo e a torneira nunca soube dele. Recusar aqui e
     # o que faz a aposentadoria significar alguma coisa.
-    c.execute("SELECT retired_at, retired_reason FROM settlement_campaigns "
-              "WHERE campaign_id = ?", (campaign_id,))
+    c.execute("SELECT retired_at, retired_reason, liquidity_paused_at, liquidity_reason "
+              "FROM settlement_campaigns WHERE campaign_id = ?", (campaign_id,))
     camp = c.fetchone()
     if camp and camp["retired_at"]:
         return recusa("retired", camp["retired_reason"] or "This campaign was retired")
+    # Passo 3: token sem mercado nao gera recompensa nova. O ja ganho segue sacavel.
+    if camp and camp["liquidity_paused_at"]:
+        return recusa("liquidity_paused", camp["liquidity_reason"] or
+                      "Paused: this token has no market to sell into right now")
 
     c.execute("SELECT * FROM campaign_budget WHERE campaign_id = ?", (campaign_id,))
     row = c.fetchone()

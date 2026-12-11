@@ -137,7 +137,7 @@ export const SettlementLedger: React.FC = () => {
     const { tri } = useLanguage();
     // Guarda o rótulo junto do id: montar o nome aqui seria a quarta cópia da
     // mesma cadeia de fallback, e a primeira a divergir.
-    const [campaigns, setCampaigns] = useState<{ campaign_id: number; label: string; mint_authority_active?: boolean | null; test_token?: boolean }[]>([]);
+    const [campaigns, setCampaigns] = useState<{ campaign_id: number; label: string; mint_authority_active?: boolean | null; test_token?: boolean; liquidity_reason?: string | null }[]>([]);
     const [selected, setSelected] = useState<number | null>(null);
     const [ledger, setLedger] = useState<Ledger | null>(null);
     const [loading, setLoading] = useState(true);
@@ -148,7 +148,7 @@ export const SettlementLedger: React.FC = () => {
             try {
                 const response = await fetch(`${API_BASE_URL}/api/solana/campaigns`);
                 const body = await response.json();
-                const lista = (body.campaigns ?? []) as { campaign_id: number; label: string; mint_authority_active?: boolean | null; test_token?: boolean }[];
+                const lista = (body.campaigns ?? []) as { campaign_id: number; label: string; mint_authority_active?: boolean | null; test_token?: boolean; liquidity_reason?: string | null }[];
                 setCampaigns(lista);
                 setSelected(lista.length ? lista[lista.length - 1].campaign_id : null);
             } catch {
@@ -261,6 +261,16 @@ export const SettlementLedger: React.FC = () => {
                                     `Concentrated supply: one account outside the vault holds ${(ledger.concentration.top_share * 100).toFixed(0)}% of this token. If it sells, the price of what you earn can fall.`,
                                     `Supply concentrado: uma conta fora do cofre tem ${(ledger.concentration.top_share * 100).toFixed(0)}% deste token. Se ela vender, o preço do que você ganha pode cair.`,
                                     `Suministro concentrado: una cuenta fuera de la bóveda tiene el ${(ledger.concentration.top_share * 100).toFixed(0)}% de este token. Si vende, el precio de lo que ganas puede caer.`)}
+                            </p>
+                        )}
+                        {/* Passo 3: o token perdeu mercado e a campanha parou de creditar. */}
+                        {atual?.liquidity_reason && (
+                            <p className="text-red-300/90 text-xs mt-3 max-w-2xl leading-relaxed">
+                                {tri(
+                                    'Paused: this token has no market to sell into right now, so the campaign stopped earning new rewards. What you already earned can still be withdrawn.',
+                                    'Pausada: este token está sem mercado para vender agora, então a campanha parou de gerar recompensa nova. O que você já ganhou continua sacável.',
+                                    'Pausada: este token no tiene mercado donde venderse ahora, así que la campaña dejó de generar recompensas nuevas. Lo que ya ganaste se puede retirar.')}
+                                {' '}<span className="text-brand-muted">({atual.liquidity_reason})</span>
                             </p>
                         )}
                         {atual?.mint_authority_active && (
