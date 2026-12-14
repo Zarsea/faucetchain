@@ -9,9 +9,12 @@ import pt from '../FaucetChain_Master_WhitePaper.pt-BR.md?raw';
 // continuaram prometendo consenso hibrido PoC + PoS depois que o documento
 // deixou de prometer. Agora so existe um texto para ficar desatualizado.
 
-// `public/whitepaper/x.svg` no markdown e servido em `/whitepaper/x.svg`.
+// As figuras vao dentro do bundle, como data URI. Servidas de /whitepaper/ elas
+// davam 403 no nginx de producao (permissao dos arquivos no servidor), e o
+// bundle e o unico arquivo que o pipeline sempre grava de novo.
+const svgs = import.meta.glob('../public/whitepaper/*.svg', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 const figura = (f: string, alt: string) =>
-    `<img src="${import.meta.env.BASE_URL}${f.replace(/^public\//, '')}" alt="${alt.replace(/[<>"&]/g, '')}">`;
+    `<img src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgs['../' + f] ?? '')}" alt="${alt.replace(/[<>"&]/g, '')}">`;
 
 const CSS = `
 .wp-md { color: #D6E0F6; line-height: 1.7; font-size: 15px; }
