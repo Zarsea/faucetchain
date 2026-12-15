@@ -389,7 +389,9 @@ def test_a_withdrawal_and_a_transfer_are_sealed_into_the_next_block(client):
     conn.execute("UPDATE hourly_epochs SET tokens_mined = 0, is_depleted = 0")
     conn.execute("INSERT INTO pending_claims (user_address, amount, timestamp, tx_hash, "
                  "block_height, status, source_platform) VALUES (?, 1.0, ?, '0xclaimmov', 0, 'pending', 'TESTE')",
-                 (user, int(time.time())))
+                 # an hour old, so the sealer's 60s grace is over and the
+                 # stake-weighted draw (seeded by the tip hash) cannot pick another node
+                 (user, int(time.time()) - 3600))
     for h, frm, to, v in (("0xsaquemov", srv.TREASURY_ADDRESS, user, 12.5),
                           ("0xtransfmov", user, "0x" + "c3" * 20, 2.0)):
         conn.execute("INSERT INTO transactions (hash, block_height, from_address, to_address, value, "
