@@ -19,6 +19,8 @@ import { useAuth } from './AuthContext';
 import { dataHoraLocal, useLanguage } from './LanguageContext';
 import { useNetwork } from './NetworkContext';
 import { API_BASE_URL } from '../apiConfig';
+import { signAction } from '../utils/actionSignature';
+import { withdrawMessage } from '../utils/actionMessage';
 
 const WatchedAddressesWidget: React.FC<{ onNavigate: (tab: string) => void }> = ({ onNavigate }) => {
     const { tFn: t } = useLanguage();
@@ -243,6 +245,11 @@ export const UserDashboard: React.FC<{ onNavigate: (tab: string) => void }> = ({
     const [isLoading, setIsLoading] = useState(true);
     const [transactions, setTransactions] = useState<any[]>([]);
     const [refreshTick, setRefreshTick] = useState(0);
+    // O que as torneiras parceiras devem a esta conta. O saque daqui antes so
+    // existia no console da FaucetHub, pedindo para digitar o proprio endereco.
+    const [faucetBalances, setFaucetBalances] = useState<any[]>([]);
+    const [faucetMsg, setFaucetMsg] = useState<string | null>(null);
+    const [sacando, setSacando] = useState<string | null>(null);
 
     // A caucao sai do saldo: ele cai no momento da trava e nao volta sozinho.
     // Sem este aviso o dono ve o proprio saldo encolher sem nada na tela
@@ -261,6 +268,45 @@ export const UserDashboard: React.FC<{ onNavigate: (tab: string) => void }> = ({
             .catch(() => { /* o painel nao quebra por causa disto */ });
         return () => { vivo = false; };
     }, [isConnected, userAddress, refreshTick]);
+
+    useEffect(() => {
+        if (!isConnected || !userAddress) { setFaucetBalances([]); return; }
+        let vivo = true;
+        fetch(`${API_BASE_URL}/api/faucethub/microclaim/balance/${userAddress}`)
+            .then(r => r.ok ? r.json() : null)
+            .then(d => { if (vivo) setFaucetBalances(d?.faucets ?? []); })
+            .catch(() => { /* o painel nao quebra por causa disto */ });
+        return () => { vivo = false; };
+    }, [isConnected, userAddress, refreshTick]);
+
+    const sacarDaTorneira = async (faucetWallet: string) => {
+        if (!userAddress) return;
+        setFaucetMsg(null);
+        setSacando(faucetWallet);
+        try {
+            const user = userAddress.toLowerCase();
+            const faucet = faucetWallet.toLowerCase();
+            const sig = await signAction(authMethod, (ts) => withdrawMessage(user, faucet, ts));
+            const res = await fetch(`${API_BASE_URL}/api/faucethub/microclaim/withdraw`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
+                body: JSON.stringify({ user_wallet: user, faucet_wallet: faucet, ...sig }),
+            });
+            const data = await res.json();
+            if (res.ok) {
+                setFaucetMsg(tri(`Moved ${data.amount} $CLAIM to your FaucetChain balance.`,
+                                 `${data.amount} $CLAIM foram para o seu saldo FaucetChain.`,
+                                 `${data.amount} $CLAIM pasaron a tu saldo FaucetChain.`));
+                setRefreshTick(t => t + 1);
+            } else {
+                setFaucetMsg(String(data.detail ?? res.status));
+            }
+        } catch (e: any) {
+            setFaucetMsg(e?.message ?? String(e));
+        } finally {
+            setSacando(null);
+        }
+    };
 
     const fetchUserData = useCallback(async () => {
         if (!isConnected || !userAddress) return;
@@ -503,6 +549,38 @@ export const UserDashboard: React.FC<{ onNavigate: (tab: string) => void }> = ({
                                         <p className="text-[10px] text-amber-200/80 leading-relaxed mt-1">
                                             {t('dashboard.lockedBody')}
                                         </p>
+                                    </div>
+                                )}
+                                {faucetBalances.length > 0 && (
+                                    <div className="mt-3 p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-lg">
+                                        <p className="text-[10px] font-bold text-emerald-400 uppercase tracking-wide">
+                                            {tri('Waiting in partner faucets', 'Parado nas torneiras parceiras', 'Esperando en los grifos socios')}
+                                        </p>
+                                        {faucetBalances.map(f => (
+                                            <div key={f.faucet_wallet} className="flex items-center justify-between gap-2 mt-2">
+                                                <div className="min-w-0">
+                                                    <p className="text-xs font-bold text-white truncate">{f.faucet_name}</p>
+                                                    <p className="text-sm font-bold text-emerald-300 font-mono">
+                                                        {Number(f.virtual_balance).toFixed(2)} <span className="text-[10px]">$CLAIM</span>
+                                                    </p>
+                                                    {!f.can_withdraw && (
+                                                        <p className="text-[10px] text-emerald-200/70">
+                                                            {tri(`Minimum ${f.min_withdraw}`, `Mínimo ${f.min_withdraw}`, `Mínimo ${f.min_withdraw}`)}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                                <button
+                                                    disabled={!f.can_withdraw || sacando !== null}
+                                                    onClick={() => sacarDaTorneira(f.faucet_wallet)}
+                                                    className="shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-bold border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed"
+                                                >
+                                                    {sacando === f.faucet_wallet
+                                                        ? '...'
+                                                        : tri('Bring to my balance', 'Trazer para meu saldo', 'Traer a mi saldo')}
+                                                </button>
+                                            </div>
+                                        ))}
+                                        {faucetMsg && <p className="text-[10px] text-emerald-100 mt-2 break-words">{faucetMsg}</p>}
                                     </div>
                                 )}
                                 <div className="mt-4 pt-4 border-t border-brand-primary/10">
