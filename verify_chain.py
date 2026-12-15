@@ -51,6 +51,22 @@ def hex_to_bytes32(h):
     return bytes.fromhex(h.zfill(64))
 
 
+def block_leaves(txs):
+    """Folhas de cada bloco. Claim entra pelo hash. A taxa do selador fica de
+    fora (deriva do claim). Todo outro movimento selado entra com origem,
+    destino e valor, a mesma folha de movement_leaf em api_server.py."""
+    leaves = defaultdict(list)
+    for t in txs:
+        h = t["block_height"]
+        if not h or t.get("tx_type") == "MINING_FEE":
+            continue
+        if t.get("tx_type") == "CLAIM":
+            leaves[h].append(t["hash"])
+        else:
+            leaves[h].append(f"{t['hash']}|{t['from_address']}|{t['to_address']}|{float(t['value'])!r}")
+    return leaves
+
+
 def merkle_utf8(items):
     """Merkle dos claims de um bloco: leaf = keccak(utf8(tx_hash)),
     folhas ordenadas lexicograficamente (regra canônica da FaucetChain)."""
@@ -101,11 +117,7 @@ def main():
     chain_ok = all(blocks[i]["parent_hash"] == blocks[i - 1]["hash"] for i in range(1, len(blocks)))
     check("1b. parent_hash encadeado em toda a cadeia", chain_ok)
 
-    # claims por bloco (na ordem de persistência do export)
-    claims_by_block = defaultdict(list)
-    for t in txs:
-        if t.get("tx_type") == "CLAIM":
-            claims_by_block[t["block_height"]].append(t["hash"])
+    claims_by_block = block_leaves(txs)
 
     # ── 2+3. Hash e Merkle root de cada bloco ────────────────────────────
     bad_hash, bad_merkle = [], []

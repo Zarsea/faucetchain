@@ -562,6 +562,20 @@ def claims_merkle_root(tx_hashes: List[str]) -> str:
     return "0x" + level[0].hex()
 
 
+# Movimentos (saque de torneira, transferencia, stake, deposito...) entram no
+# proximo bloco selado. Antes ficavam com block_height = 0 para sempre: estavam no
+# extrato, mas fora de qualquer raiz, e uma linha alterada no banco nao deixava
+# rastro. verify_chain.py monta a mesma folha.
+# ponytail: teto fixo por bloco; o que sobra espera o bloco seguinte.
+MAX_MOVEMENTS_PER_BLOCK = 500
+
+
+def movement_leaf(tx_hash: str, from_addr: str, to_addr: str, value) -> str:
+    """Folha de um movimento. So o hash nao prende o valor: trocar `value` no
+    banco manteria a folha igual. Com origem, destino e valor dentro, muda a raiz."""
+    return f"{tx_hash}|{from_addr}|{to_addr}|{float(value)!r}"
+
+
 def init_blocks_merkle_column():
     """Fase B: coluna merkle_root no header dos blocos (bancos pré-existentes)."""
     conn = get_db_connection()
@@ -4642,7 +4656,16 @@ async def mining_explore(req: ExploreRequest, request: Request,
 
             new_block_height = tip_height + 1
             parent_hash = tip_hash
-            merkle_root = claims_merkle_root([p['tx_hash'] for p in accepted])
+            # Movimentos esperando bloco, os mais antigos primeiro. A altura 0 e
+            # o genesis, que nao tem transacao propria, entao block_height = 0
+            # so marca o que ainda nao foi selado.
+            c.execute("SELECT hash, from_address, to_address, value FROM transactions "
+                      "WHERE block_height = 0 ORDER BY timestamp, hash LIMIT ?",
+                      (MAX_MOVEMENTS_PER_BLOCK,))
+            movements = c.fetchall()
+            merkle_root = claims_merkle_root(
+                [p['tx_hash'] for p in accepted]
+                + [movement_leaf(m[0], m[1], m[2], m[3]) for m in movements])
 
             block_data = f"{new_block_height}{parent_hash}{miner_addr}{current_ts}{merkle_root}".encode()
             block_hash = "0x" + hashlib.sha256(block_data).hexdigest()
@@ -4652,8 +4675,11 @@ async def mining_explore(req: ExploreRequest, request: Request,
             c.execute('''
                 INSERT INTO blocks (height, hash, parent_hash, validator, tx_count, timestamp, gas_used, gas_limit, reward, merkle_root)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (new_block_height, block_hash, parent_hash, miner_addr, 2 * len(accepted),
+            ''', (new_block_height, block_hash, parent_hash, miner_addr, 2 * len(accepted) + len(movements),
                   current_ts, 21000 * len(accepted), 30000000, 0.0, merkle_root))
+            if movements:
+                c.executemany("UPDATE transactions SET block_height = ? WHERE hash = ? AND block_height = 0",
+                              [(new_block_height, m[0]) for m in movements])
 
             # Sequential epoch_id (um por bloco selado)
             c.execute("SELECT COALESCE(MAX(epoch_id), 0) + 1 FROM mining_rewards")
@@ -4706,6 +4732,7 @@ async def mining_explore(req: ExploreRequest, request: Request,
             conn.close()
             audit_log("BLOCK_SEALED", request.client.host, {
                 "miner": miner_addr, "height": new_block_height, "claims": len(accepted),
+                "movements": len(movements),
                 "merkle_root": merkle_root, "total_fee": total_miner_fee
             })
             await manager.broadcast({"type": "BLOCK_MINED", "data": {
@@ -4720,7 +4747,8 @@ async def mining_explore(req: ExploreRequest, request: Request,
                 "claims_processed": [p['tx_hash'] for p in accepted],
                 "claim_processed": accepted[0]['tx_hash'],  # compat com clientes antigos
                 "miner_fee": total_miner_fee,
-                "message": f"Bloco #{new_block_height} selado com {len(accepted)} claim(s)."
+                "movements_sealed": len(movements),
+                "message": f"Bloco #{new_block_height} selado com {len(accepted)} claim(s) e {len(movements)} movimento(s)."
             }
         except Exception as e:
             conn.close()

@@ -379,6 +379,51 @@ def test_claims_sealed_together_keep_the_times_they_were_made(client):
     assert min(intervals) >= 3600, intervals
 
 
+def test_a_withdrawal_and_a_transfer_are_sealed_into_the_next_block(client):
+    """Saque de torneira e transferencia ficavam com block_height = 0 para
+    sempre: no extrato, fora de qualquer raiz. Agora o proximo bloco os sela,
+    e a raiz prende o valor -- trocar o valor no banco quebra a verificacao."""
+    import verify_chain
+    user = custodial_account(client)
+    conn = db()
+    conn.execute("UPDATE hourly_epochs SET tokens_mined = 0, is_depleted = 0")
+    conn.execute("INSERT INTO pending_claims (user_address, amount, timestamp, tx_hash, "
+                 "block_height, status, source_platform) VALUES (?, 1.0, ?, '0xclaimmov', 0, 'pending', 'TESTE')",
+                 (user, int(time.time())))
+    for h, frm, to, v in (("0xsaquemov", srv.TREASURY_ADDRESS, user, 12.5),
+                          ("0xtransfmov", user, "0x" + "c3" * 20, 2.0)):
+        conn.execute("INSERT INTO transactions (hash, block_height, from_address, to_address, value, "
+                     "gas_price, timestamp) VALUES (?, 0, ?, ?, ?, 0, ?)", (h, frm, to, v, int(time.time())))
+    conn.commit(); conn.close()
+
+    reg = client.post("/api/mining/register", json={
+        "node_id": "fcn-movimentos", "wallet_address": user, "node_name": "mov", "version": "1.0.0"})
+    assert reg.status_code == 200, reg.text
+    r = client.post("/api/mining/explore", json={"miner_address": user, "node_id": "fcn-movimentos"},
+                    headers={"X-Node-Token": reg.json()["node_token"]})
+    assert r.status_code == 200 and r.json()["explored"], r.text
+    altura = r.json()["block_height"]
+
+    conn = db()
+    alturas = dict(conn.execute(
+        "SELECT hash, block_height FROM transactions WHERE hash IN ('0xsaquemov', '0xtransfmov')").fetchall())
+    assert alturas == {"0xsaquemov": altura, "0xtransfmov": altura}, alturas
+    assert conn.execute("SELECT COUNT(*) FROM transactions WHERE block_height = 0").fetchone()[0] == 0
+    txs = [dict(zip(("hash", "block_height", "from_address", "to_address", "value", "tx_type"), row))
+           for row in conn.execute("SELECT hash, block_height, from_address, to_address, value, tx_type "
+                                   "FROM transactions WHERE block_height = ?", (altura,))]
+    raiz = conn.execute("SELECT merkle_root FROM blocks WHERE height = ?", (altura,)).fetchone()[0]
+    conn.close()
+
+    # O auditor independente chega na mesma raiz...
+    assert verify_chain.merkle_utf8(verify_chain.block_leaves(txs)[altura]) == raiz
+    # ...e deixa de chegar se alguem mexer no valor do saque.
+    for t in txs:
+        if t["hash"] == "0xsaquemov":
+            t["value"] = 125.0
+    assert verify_chain.merkle_utf8(verify_chain.block_leaves(txs)[altura]) != raiz
+
+
 def test_a_node_that_reconnects_pays_the_wallet_it_arrives_with(client):
     """A node id lives in a file next to the miner, so the same machine
     reconnects under the same id after its payout address changes. The server
