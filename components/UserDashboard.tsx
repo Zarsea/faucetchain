@@ -551,11 +551,17 @@ export const UserDashboard: React.FC<{ onNavigate: (tab: string) => void }> = ({
                                         </p>
                                     </div>
                                 )}
-                                {faucetBalances.length > 0 && (
+                                {/* Sempre visivel: escondido com saldo zero, ninguem sabia
+                                    que o saque das torneiras parceiras existia. */}
                                     <div className="mt-3 p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-lg">
                                         <p className="text-[10px] font-bold text-emerald-400 uppercase tracking-wide">
                                             {tri('Waiting in partner faucets', 'Parado nas torneiras parceiras', 'Esperando en los grifos socios')}
                                         </p>
+                                        {faucetBalances.length === 0 && (
+                                            <p className="text-[10px] text-emerald-200/70 mt-1">
+                                                {tri('Nothing waiting in partner faucets.', 'Nenhum saldo parado nas torneiras parceiras.', 'Nada esperando en los grifos socios.')}
+                                            </p>
+                                        )}
                                         {faucetBalances.map(f => (
                                             <div key={f.faucet_wallet} className="flex items-center justify-between gap-2 mt-2">
                                                 <div className="min-w-0">
@@ -582,7 +588,6 @@ export const UserDashboard: React.FC<{ onNavigate: (tab: string) => void }> = ({
                                         ))}
                                         {faucetMsg && <p className="text-[10px] text-emerald-100 mt-2 break-words">{faucetMsg}</p>}
                                     </div>
-                                )}
                                 <div className="mt-4 pt-4 border-t border-brand-primary/10">
                                     <span className="text-[10px] text-brand-muted leading-relaxed block">
                                         {t('dashboard.claimNoPrice')}
