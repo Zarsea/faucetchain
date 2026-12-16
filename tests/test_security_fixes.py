@@ -426,6 +426,19 @@ def test_a_withdrawal_and_a_transfer_are_sealed_into_the_next_block(client):
     assert verify_chain.merkle_utf8(verify_chain.block_leaves(txs)[altura]) != raiz
 
 
+def test_a_faucet_whose_wallet_is_not_an_address_offers_no_withdrawal(client):
+    """Producao tinha INTERNAL_FAUCET_WALLET = '0xfaucetchaininternal000...':
+    o saldo aparecia sacavel e o botao so devolvia o erro do normalize_address."""
+    user = "0x" + "d4" * 20
+    conn = db()
+    conn.execute("INSERT INTO microclaims_ledger (faucet_wallet, user_wallet, virtual_balance, total_claimed, "
+                 "claim_count, last_claim_at, created_at) VALUES (?, ?, 2.0, 2.0, 4, 0, 0)",
+                 ("0xfaucetchaininternal000000000000000000000", user))
+    conn.commit(); conn.close()
+    f = client.get(f"/api/faucethub/microclaim/balance/{user}").json()["faucets"][0]
+    assert f["invalid_faucet_wallet"] is True and f["can_withdraw"] is False, f
+
+
 def test_a_node_that_reconnects_pays_the_wallet_it_arrives_with(client):
     """A node id lives in a file next to the miner, so the same machine
     reconnects under the same id after its payout address changes. The server

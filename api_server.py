@@ -2411,6 +2411,13 @@ async def get_microclaim_balance(user_wallet: str):
         balance = row["virtual_balance"]
         total_pending += balance
         minimo = round(min_withdraw(conn, row["faucet_wallet"], agora), 8)
+        # O saque normaliza a carteira e recusa o que nao e endereco; sem isto
+        # a tela oferecia um botao que so devolvia esse erro.
+        try:
+            normalize_address(row["faucet_wallet"])
+            endereco_valido = True
+        except ValueError:
+            endereco_valido = False
         result.append({
             "faucet_wallet": row["faucet_wallet"],
             "faucet_name": row["faucet_name"] or "Unknown",
@@ -2418,7 +2425,8 @@ async def get_microclaim_balance(user_wallet: str):
             "total_claimed": round(row["total_claimed"], 4),
             "total_withdrawn": round(row["total_withdrawn"], 4),
             "claim_count": row["claim_count"],
-            "can_withdraw": balance > 0 and balance >= minimo,
+            "can_withdraw": endereco_valido and balance > 0 and balance >= minimo,
+            "invalid_faucet_wallet": not endereco_valido,
             # Acompanha o valor do clique desta torneira: ~10 cliques de agora.
             "min_withdraw": minimo,
             # Sem estes tres a tela so sabia dizer "abaixo do minimo", que e um

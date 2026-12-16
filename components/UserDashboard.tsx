@@ -569,7 +569,11 @@ export const UserDashboard: React.FC<{ onNavigate: (tab: string) => void }> = ({
                                                     <p className="text-sm font-bold text-emerald-300 font-mono">
                                                         {Number(f.virtual_balance).toFixed(2)} <span className="text-[10px]">$CLAIM</span>
                                                     </p>
-                                                    {!f.can_withdraw && (
+                                                    {f.invalid_faucet_wallet ? (
+                                                        <p className="text-[10px] text-amber-300/90">
+                                                            {tri('This faucet is misconfigured; withdrawals are paused.', 'Esta torneira está mal configurada; o saque está pausado.', 'Este grifo está mal configurado; el retiro está pausado.')}
+                                                        </p>
+                                                    ) : !f.can_withdraw && (
                                                         <p className="text-[10px] text-emerald-200/70">
                                                             {tri(`Minimum ${f.min_withdraw}`, `Mínimo ${f.min_withdraw}`, `Mínimo ${f.min_withdraw}`)}
                                                         </p>
