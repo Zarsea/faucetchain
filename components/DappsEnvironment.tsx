@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { FaucetHub } from './FaucetHub';
-import { FaucetInternal } from './FaucetInternal';
 import ConnectYourFaucet from './ConnectYourFaucet';
 import { useLanguage, triGlobal } from './LanguageContext';
 
@@ -47,19 +46,6 @@ const apps = [
         color: 'from-pink-600 to-rose-500',
         glow: 'rgba(244,63,94,0.5)',
         available: false,
-    },
-    {
-        id: 'faucetinternal',
-        title: 'CyberDrip Terminal',
-        desc: triGlobal('Gamified L2 faucet. Daily missions, EXP ranking and data interception.',
-              'Torneira L2 gamificada. Missões diárias, ranking de EXP e interceptação de dados.',
-              'Grifo L2 gamificado. Misiones diarias, ranking de EXP e interceptación de datos.'),
-        icon: '💻',
-        category: 'l2',
-        tag: triGlobal('L2 Live', 'L2 no ar', 'L2 en el aire'),
-        color: 'from-green-500 to-emerald-600',
-        glow: 'rgba(16,185,129,0.5)',
-        available: true,
     },
     {
         id: 'retrodrip',
@@ -125,10 +111,6 @@ export const DappsEnvironment: React.FC<DappsEnvironmentProps> = ({ onClose }) =
 
     if (activeDapp === 'faucethub') {
         return <FaucetHub onBack={() => setActiveDapp(null)} />;
-    }
-
-    if (activeDapp === 'faucetinternal') {
-        return <FaucetInternal onBack={() => setActiveDapp(null)} />;
     }
 
     if (activeDapp === 'devhub') {
