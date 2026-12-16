@@ -28,6 +28,9 @@ import api_server as srv  # noqa: E402
 # Caucao, preco do clique e prova de clique tem teste proprio (tests/test_faucet_escrow_required.py); aqui nao sao o assunto.
 srv.click_quote = lambda *a: 100.0
 srv.MICROCLAIM_REQUIRE_PROOF = False
+# A CyberDrip esta offline em producao; os testes da torneira interna abaixo
+# exercitam as regras dela aberta. test_cyberdrip_offline_refuses confere o fechado.
+srv.CYBERDRIP_OPEN = True
 import settlement  # noqa: E402
 
 srv.HAS_VECTOR_DB = False  # não carrega ChromaDB/modelo nos testes
@@ -424,6 +427,19 @@ def test_a_withdrawal_and_a_transfer_are_sealed_into_the_next_block(client):
         if t["hash"] == "0xsaquemov":
             t["value"] = 125.0
     assert verify_chain.merkle_utf8(verify_chain.block_leaves(txs)[altura]) != raiz
+
+
+def test_cyberdrip_offline_refuses(client):
+    """Fechada, nenhuma das rotas que mexem em saldo chega a olhar o pedido."""
+    srv.CYBERDRIP_OPEN = False
+    try:
+        for rota in ("/api/faucethub/internal/microclaim", "/api/cyberdrip/minigame/verify",
+                     "/api/cyberdrip/booster/buy"):
+            r = client.post(rota, json={"user_wallet": "0x" + "d5" * 20, "wallet": "0x" + "d5" * 20,
+                                        "score": 1, "booster_type": "X"})
+            assert r.status_code == 503, (rota, r.status_code, r.text)
+    finally:
+        srv.CYBERDRIP_OPEN = True
 
 
 def test_a_faucet_whose_wallet_is_not_an_address_offers_no_withdrawal(client):

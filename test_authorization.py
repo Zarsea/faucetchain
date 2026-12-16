@@ -38,6 +38,8 @@ def main() -> int:
     # wallet. Nothing else here touches the database, because every one of these
     # refusals happens before the first query -- which is the point.
     api_server.init_users_table()
+    # A CyberDrip esta offline em producao; aqui o assunto e a assinatura do booster.
+    api_server.CYBERDRIP_OPEN = True
     client = TestClient(api_server.app)
 
     unsigned = [

@@ -2335,6 +2335,11 @@ class InternalMicroClaimRequest(BaseModel):
     poc_epoch_id: Optional[int] = None
     poc_parent_hash: Optional[str] = None
 
+# CyberDrip offline desde 16/12/2026: a FaucetInternal tem uma carteira que nao
+# e endereco, entao o que se ganha ali nao se saca. Fecha o que mexe em saldo
+# (clique, bonus do minigame, booster); as leituras continuam. True reabre.
+CYBERDRIP_OPEN = False
+
 @app.post("/api/faucethub/internal/microclaim")
 async def internal_microclaim(req: InternalMicroClaimRequest, request: Request):
     """Micro-claim da faucet interna (CyberDrip) sem API key no navegador.
@@ -2342,6 +2347,8 @@ async def internal_microclaim(req: InternalMicroClaimRequest, request: Request):
     A carteira da faucet vem do servidor (INTERNAL_FAUCET_WALLET), o valor é
     fixo e o clique precisa trazer Claim Proof, como no /api/claim.
     """
+    if not CYBERDRIP_OPEN:
+        raise HTTPException(status_code=503, detail="CyberDrip is offline")
     if not check_rate_limit(request.client.host):
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
     faucet_wallet = (os.getenv("INTERNAL_FAUCET_WALLET") or "").strip().lower()
@@ -7223,6 +7230,8 @@ async def verify_minigame(req: MinigameVerify,
     The frontend calculates the score (valid hits - corrupted hits).
     We award bonus based on the score. Max score ~ 15.
     """
+    if not CYBERDRIP_OPEN:
+        raise HTTPException(status_code=503, detail="CyberDrip is offline")
     wallet_lower = req.wallet.strip().lower()
 
     # The score is still the browser's word -- see Known gaps. What this ends
@@ -7320,6 +7329,8 @@ async def buy_booster(req: BoosterBuyRequest, x_session_token: Optional[str] = H
     Unproved, any caller could name any wallet and spend somebody else's
     balance on a booster that then belonged to that somebody.
     """
+    if not CYBERDRIP_OPEN:
+        raise HTTPException(status_code=503, detail="CyberDrip is offline")
     wallet_lower = req.wallet.strip().lower()
     btype = req.booster_type.upper()
 
