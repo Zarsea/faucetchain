@@ -429,6 +429,29 @@ def test_a_withdrawal_and_a_transfer_are_sealed_into_the_next_block(client):
     assert verify_chain.merkle_utf8(verify_chain.block_leaves(txs)[altura]) != raiz
 
 
+def test_a_withdrawal_gets_a_block_even_with_no_claim_waiting(client):
+    """Sem claim na fila, o saque esperava ate alguem fazer claim."""
+    user = custodial_account(client)
+    conn = db()
+    conn.execute("DELETE FROM pending_claims")
+    conn.execute("INSERT INTO transactions (hash, block_height, from_address, to_address, value, "
+                 "gas_price, timestamp) VALUES ('0xsaquesozinho', 0, ?, ?, 7.0, 0, ?)",
+                 # an hour old: past the sealer's grace, so any node may seal
+                 (srv.TREASURY_ADDRESS, user, int(time.time()) - 3600))
+    conn.commit(); conn.close()
+
+    reg = client.post("/api/mining/register", json={
+        "node_id": "fcn-sozinho", "wallet_address": user, "node_name": "s", "version": "1.0.0"})
+    r = client.post("/api/mining/explore", json={"miner_address": user, "node_id": "fcn-sozinho"},
+                    headers={"X-Node-Token": reg.json()["node_token"]})
+    assert r.status_code == 200 and r.json()["explored"], r.text
+    assert r.json()["miner_fee"] == 0 and r.json()["movements_sealed"] >= 1, r.json()
+    conn = db()
+    h = conn.execute("SELECT block_height FROM transactions WHERE hash = '0xsaquesozinho'").fetchone()[0]
+    conn.close()
+    assert h == r.json()["block_height"]
+
+
 def test_cyberdrip_offline_refuses(client):
     """Fechada, nenhuma das rotas que mexem em saldo chega a olhar o pedido."""
     srv.CYBERDRIP_OPEN = False

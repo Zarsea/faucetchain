@@ -4581,8 +4581,12 @@ async def mining_explore(req: ExploreRequest, request: Request,
     
     c.execute("SELECT * FROM pending_claims WHERE status = 'pending' ORDER BY timestamp ASC LIMIT ?", (MAX_CLAIMS_PER_BLOCK,))
     pendings = [dict(r) for r in c.fetchall()]
+    # Saques e transferencias tambem pedem bloco: sem isto, um movimento
+    # esperava o proximo claim, e sem claim nao entrava em raiz nenhuma.
+    c.execute("SELECT MIN(timestamp) FROM transactions WHERE block_height = 0")
+    oldest_movement = c.fetchone()[0]
 
-    if pendings:
+    if pendings or oldest_movement is not None:
         try:
             # ── Sorteio do selador (Fase B-3): PoS ponderado por stake ──
             # A rodada é o tip atual; a semente (keccak do parent_hash) é
@@ -4590,7 +4594,7 @@ async def mining_explore(req: ExploreRequest, request: Request,
             # não sela nada nesta rodada.
             tip_height, tip_hash, _tip_parent = get_chain_tip(c)
             sealer = select_block_sealer(c, tip_hash, current_ts)
-            waiting = current_ts - pendings[0]["timestamp"]
+            waiting = current_ts - (pendings[0]["timestamp"] if pendings else int(oldest_movement))
             if sealer is not None and sealer != miner_addr and waiting < SEALER_GRACE_SECONDS:
                 conn.close()
                 return {
@@ -4634,7 +4638,7 @@ async def mining_explore(req: ExploreRequest, request: Request,
                 accepted.append(p)
                 accepted_sum += p['amount']
 
-            if not accepted:
+            if not accepted and oldest_movement is None:
                 if quota_blocked:
                     # HIATO (fix B5): nada mintado, claims continuam pendentes
                     if not depleted_hr:
@@ -4760,7 +4764,7 @@ async def mining_explore(req: ExploreRequest, request: Request,
                 "block_height": new_block_height,
                 "merkle_root": merkle_root,
                 "claims_processed": [p['tx_hash'] for p in accepted],
-                "claim_processed": accepted[0]['tx_hash'],  # compat com clientes antigos
+                "claim_processed": accepted[0]['tx_hash'] if accepted else None,  # compat com clientes antigos
                 "miner_fee": total_miner_fee,
                 "movements_sealed": len(movements),
                 "message": f"Bloco #{new_block_height} selado com {len(accepted)} claim(s) e {len(movements)} movimento(s)."
