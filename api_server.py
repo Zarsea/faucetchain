@@ -8458,7 +8458,7 @@ async def get_campaign_holdings(address: str, request: Request):
         rows = c.execute(
             """SELECT r.campaign_id, r.amount, r.batch_id, r.solana_address,
                       b.published_signature, b.root, b.root_index,
-                      sc.mint, sc.name AS campaign_name, t.name, t.symbol, t.decimals
+                      sc.mint, sc.name AS campaign_name, sc.retired_at, t.name, t.symbol, t.decimals
                  FROM settlement_rewards r
                  LEFT JOIN settlement_batches b   ON b.id = r.batch_id
                  LEFT JOIN settlement_campaigns sc ON sc.campaign_id = r.campaign_id
@@ -8501,7 +8501,13 @@ async def get_campaign_holdings(address: str, request: Request):
             "decimals": row["decimals"] if row["decimals"] is not None else 6,
             "campaigns": [],
             "credited": 0, "published": 0, "collected": 0,
+            # Aposentada so quando o mint nao e token na Solana
+            # (scripts/retire_dead_campaigns.py): saldo impagavel, e a tela
+            # precisa dizer isso em vez de "token sem nome".
+            "retired": False,
         })
+        if row["retired_at"]:
+            slot["retired"] = True
         rotulo = campaign_label(row["campaign_name"], row["name"], row["symbol"],
                                 row["campaign_id"])
         if not any(x["id"] == row["campaign_id"] for x in slot["campaigns"]):

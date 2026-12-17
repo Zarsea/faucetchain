@@ -37,6 +37,8 @@ interface TokenHolding {
     // significa "nada sacado", e isso so a cadeia pode afirmar -- tratar o
     // silencio dela como zero foi exatamente o defeito que esta tela tinha.
     collected: number | null;
+    // Campanha aposentada porque o mint nao e token na Solana: saldo impagavel.
+    retired?: boolean;
 }
 
 /** Um credito de campanha, com a torneira que o originou. */
@@ -188,7 +190,14 @@ export const CampaignHoldings: React.FC<{ userAddress: string | null }> = ({ use
                         >
                             mint {short(t.mint)} ↗
                         </a>
-                        {!t.name && (
+                        {t.retired ? (
+                            <p className="text-red-300/80 text-[10px] mt-2 leading-relaxed">
+                                {tri(
+                                    'This address is not a token on Solana, so the campaign was retired. This balance cannot be paid.',
+                                    'Este endereço não é um token na Solana, então a campanha foi aposentada. Este saldo não pode ser pago.',
+                                    'Esta dirección no es un token en Solana, así que la campaña fue retirada. Este saldo no se puede pagar.')}
+                            </p>
+                        ) : !t.name && (
                             <p className="text-yellow-200/70 text-[10px] mt-2 leading-relaxed">
                                 {tri(
                                     'This mint has no metadata on Solana, so it shows up unnamed here and unnamed in your wallet too. Whoever issued it is who can fix that.',

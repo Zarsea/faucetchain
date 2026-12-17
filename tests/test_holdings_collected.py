@@ -193,6 +193,19 @@ def test_um_lote_incerto_contamina_o_token_inteiro():
     assert s["published"] == 500
 
 
+# ─────────────────────────────────────── campanha aposentada
+
+def test_campanha_aposentada_marca_o_token():
+    """Mint que nao e token: a tela dizia "sem metadados" em vez de "impagavel"."""
+    montar([(1, 1000, False)])
+    assert saldos({})["retired"] is False
+    conn = srv.get_db_connection()
+    conn.execute("UPDATE settlement_campaigns SET retired_at = 1, retired_reason = 'sysvar'")
+    conn.commit()
+    conn.close()
+    assert saldos({})["retired"] is True
+
+
 # ─────────────────────────────────────── prova de que o teste pega o defeito
 
 def test_a_rota_antiga_reprovaria_estes_checks():
