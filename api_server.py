@@ -3750,6 +3750,9 @@ async def export_chain():
         "transactions": rows("SELECT * FROM transactions ORDER BY timestamp"),
         "user_claims": rows("SELECT * FROM user_claims ORDER BY timestamp"),
         "mining_rewards": rows("SELECT epoch_id, wallet_address, reward_amount, distributed_at FROM mining_rewards ORDER BY distributed_at"),
+        # O rendimento do staking tambem e emissao (get_total_minted o soma). Fora
+        # do export, quem audita somava menos do que foi emitido.
+        "staking_rewards": rows("SELECT epoch_id, token_id, staker_address, reward_amount, distributed_at FROM staking_rewards ORDER BY distributed_at") if _table_exists(c, "staking_rewards") else [],
         "hourly_epochs": rows("SELECT * FROM hourly_epochs ORDER BY epoch_id") if _table_exists(c, "hourly_epochs") else [],
         "epoch_roots": rows("SELECT * FROM epoch_roots ORDER BY epoch_id") if _table_exists(c, "epoch_roots") else [],
     }

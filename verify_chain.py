@@ -16,8 +16,11 @@ Verificações:
   4. Hard cap: total emitido <= 99.000.000 $CLAIM
   5. Quota horária: emissão de claims <= 2.000 $CLAIM por hora
   6. Roots de epoch notarizados: Merkle recomputado + assinatura EIP-191 do notário
+  7. Conferência A: todo valor que o saldo soma (user_claims, mining_rewards)
+     tem uma linha igual em transactions, e vice-versa, em unidades de 1e-8.
+     A regra é a mesma do reconcile.py (tables_match_leaves), importada dele.
 
-Dependências do auditor: requests, eth-account, eth-hash
+Dependências do auditor: requests, eth-account, eth-hash, e reconcile.py ao lado
 """
 
 import sys
@@ -31,6 +34,8 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 from eth_account import Account
 from eth_account.messages import encode_defunct
 from eth_hash.auto import keccak
+
+from reconcile import tables_match_leaves
 
 GENESIS_SEED = "faucetchain-genesis-7777"
 failures = []
@@ -106,6 +111,7 @@ def main():
     txs = data["transactions"]
     claims = data["user_claims"]
     mining = data["mining_rewards"]
+    staking = data.get("staking_rewards", [])  # exports antigos não traziam
     roots = data.get("epoch_roots", [])
 
     print(f"Auditando cadeia {meta['chainId']} — tip: bloco {meta['tipHeight']}, "
@@ -146,7 +152,8 @@ def main():
           (f"inválidos: {bad_merkle[:5]}" if bad_merkle else "todos conferem"))
 
     # ── 4. Hard cap ──────────────────────────────────────────────────────
-    total_minted = sum(cl["amount"] for cl in claims) + sum(m["reward_amount"] for m in mining)
+    total_minted = (sum(cl["amount"] for cl in claims) + sum(m["reward_amount"] for m in mining)
+                    + sum(s["reward_amount"] for s in staking))
     check("4. hard cap: total emitido <= 99.000.000", total_minted <= meta["maxSupply"] + 1e-6,
           f"emitido: {total_minted:,.4f} $CLAIM")
 
@@ -178,6 +185,19 @@ def main():
             bad_roots.append(r["epoch_id"])
     check("6. roots de epoch: merkle + assinatura do notário", not bad_roots,
           f"{verified_roots} root(s) verificados" + (f" — inválidos: {bad_roots}" if bad_roots else ""))
+
+    # ── 7. Conferência A: as tabelas contra as linhas seladas ────────────
+    found = tables_match_leaves(
+        [(cl["tx_hash"], cl["user_address"], cl["amount"]) for cl in claims],
+        [(t["hash"], t["to_address"], t["value"]) for t in txs if t.get("tx_type") == "CLAIM"],
+        [(t["to_address"], t["value"]) for t in txs if t.get("tx_type") == "MINING_FEE"],
+        [(m["wallet_address"], m["reward_amount"]) for m in mining],
+    )
+    if not found:
+        check("7. conferência A: saldo e linhas seladas batem", True,
+              f"{len(claims)} claims, {len(mining)} recompensas")
+    for f in found:
+        check(f"7. conferência A: {f.check}", False, f.detail)
 
     print()
     if failures:
