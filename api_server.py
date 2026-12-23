@@ -3749,7 +3749,7 @@ async def export_chain():
         "blocks": rows("SELECT * FROM blocks ORDER BY height"),
         "transactions": rows("SELECT * FROM transactions ORDER BY timestamp"),
         "user_claims": rows("SELECT * FROM user_claims ORDER BY timestamp"),
-        "mining_rewards": rows("SELECT epoch_id, wallet_address, reward_amount, distributed_at FROM mining_rewards ORDER BY distributed_at"),
+        "mining_rewards": rows("SELECT epoch_id, wallet_address, reward_amount, distributed_at, tx_hash FROM mining_rewards ORDER BY distributed_at"),
         # O rendimento do staking tambem e emissao (get_total_minted o soma). Fora
         # do export, quem audita somava menos do que foi emitido.
         "staking_rewards": rows("SELECT epoch_id, token_id, staker_address, reward_amount, distributed_at FROM staking_rewards ORDER BY distributed_at") if _table_exists(c, "staking_rewards") else [],
@@ -4730,12 +4730,12 @@ async def mining_explore(req: ExploreRequest, request: Request,
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (p['tx_hash'], new_block_height, '0x0000000000000000000000000000000000000000', p['user_address'], user_reward, 0, current_ts, 'CLAIM', p.get('source_platform', 'WEB3')))
 
-                c.execute('''
-                    INSERT INTO mining_rewards (epoch_id, wallet_address, node_id, reward_amount, uptime_share, distributed_at)
-                    VALUES (?, ?, ?, ?, 0.0, ?)
-                ''', (epoch_id, miner_addr, node_id, miner_fee, current_ts))
-
                 miner_tx_hash = "0x" + hashlib.sha256(f"{p['tx_hash']}_miner_{miner_addr}".encode()).hexdigest()
+                c.execute('''
+                    INSERT INTO mining_rewards (epoch_id, wallet_address, node_id, reward_amount, uptime_share, distributed_at, tx_hash)
+                    VALUES (?, ?, ?, ?, 0.0, ?, ?)
+                ''', (epoch_id, miner_addr, node_id, miner_fee, current_ts, miner_tx_hash))
+
                 c.execute('''
                     INSERT INTO transactions (hash, block_height, from_address, to_address, value, gas_price, timestamp, tx_type, source_platform)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -5762,6 +5762,14 @@ def init_mining_table():
             distributed_at INTEGER NOT NULL
         )
     ''')
+    # A linha de transactions que sela esta recompensa. Sem ela, a conferencia
+    # A so pareava a taxa do selador por carteira e valor, e uma recompensa de
+    # uptime do mesmo tamanho podia ocupar o lugar dela. Linhas antigas ficam
+    # NULL e seguem pareadas do jeito antigo.
+    try:
+        c.execute("ALTER TABLE mining_rewards ADD COLUMN tx_hash TEXT")
+    except sqlite3.OperationalError:
+        pass  # coluna ja existe
     conn.commit()
     conn.close()
 

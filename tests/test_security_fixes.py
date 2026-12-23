@@ -381,6 +381,17 @@ def test_claims_sealed_together_keep_the_times_they_were_made(client):
     intervals = [sealed[i+1] - sealed[i] for i in range(len(sealed) - 1)]
     assert min(intervals) >= 3600, intervals
 
+    # Each sealer reward names the MINING_FEE row that seals it, so check A
+    # pairs them by hash and not by a lookalike of the same size.
+    conn = db()
+    pairs = conn.execute(
+        "SELECT m.tx_hash, t.hash FROM mining_rewards m LEFT JOIN transactions t "
+        "ON t.hash = m.tx_hash AND t.tx_type = 'MINING_FEE' AND t.to_address = m.wallet_address "
+        "WHERE m.node_id = 'fcn-selagem'").fetchall()
+    conn.close()
+    # The block also takes claims earlier tests left pending, so not just three.
+    assert len(pairs) >= 3 and all(a and a == b for a, b in pairs), [tuple(p) for p in pairs]
+
 
 def test_a_withdrawal_and_a_transfer_are_sealed_into_the_next_block(client):
     """Saque de torneira e transferencia ficavam com block_height = 0 para
