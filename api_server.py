@@ -2950,7 +2950,7 @@ async def get_user_balance(address: str):
         pass
 
     # Incoming transfers
-    # NOTA (fix B1 — dupla contagem): as txs com tx_type CLAIM/MINING_FEE/UPTIME são
+    # NOTA (fix B1 — dupla contagem): as txs com tx_type CLAIM/MINING_FEE/UPTIME/STAKE_YIELD são
     # apenas ESPELHOS on-chain dos mints já contabilizados em user_claims e
     # mining_rewards pelo /api/mining/explore. Excluí-las aqui evita contar
     # o mesmo valor duas vezes. Transfers, settlements, microclaims e staking
@@ -2960,7 +2960,7 @@ async def get_user_balance(address: str):
         c.execute('''
             SELECT SUM(value) FROM transactions
             WHERE to_address = ?
-              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME'))
+              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME','STAKE_YIELD'))
         ''', (addr_lower,))
         res_in = c.fetchone()[0]
         incoming_total = res_in if res_in else 0.0
@@ -2973,7 +2973,7 @@ async def get_user_balance(address: str):
         c.execute('''
             SELECT SUM(value) FROM transactions
             WHERE from_address = ?
-              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME'))
+              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME','STAKE_YIELD'))
         ''', (addr_lower,))
         res_out = c.fetchone()[0]
         outgoing_total = res_out if res_out else 0.0
@@ -3752,7 +3752,7 @@ async def export_chain():
         "mining_rewards": rows("SELECT epoch_id, wallet_address, reward_amount, distributed_at, tx_hash FROM mining_rewards ORDER BY distributed_at"),
         # O rendimento do staking tambem e emissao (get_total_minted o soma). Fora
         # do export, quem audita somava menos do que foi emitido.
-        "staking_rewards": rows("SELECT epoch_id, token_id, staker_address, reward_amount, distributed_at FROM staking_rewards ORDER BY distributed_at") if _table_exists(c, "staking_rewards") else [],
+        "staking_rewards": rows("SELECT epoch_id, token_id, staker_address, reward_amount, distributed_at, tx_hash FROM staking_rewards ORDER BY distributed_at") if _table_exists(c, "staking_rewards") else [],
         "hourly_epochs": rows("SELECT * FROM hourly_epochs ORDER BY epoch_id") if _table_exists(c, "hourly_epochs") else [],
         "epoch_roots": rows("SELECT * FROM epoch_roots ORDER BY epoch_id") if _table_exists(c, "epoch_roots") else [],
     }
@@ -4888,7 +4888,8 @@ def init_staking_positions_table():
             staker_address TEXT NOT NULL,
             reward_amount REAL NOT NULL,
             weight_share REAL NOT NULL,
-            distributed_at INTEGER NOT NULL
+            distributed_at INTEGER NOT NULL,
+            tx_hash TEXT
         )
     ''')
     conn.commit()
@@ -4902,6 +4903,11 @@ def _migrar_staking():
         colunas = {r[1] for r in conn.execute("PRAGMA table_info(staking_positions)")}
         if colunas and "accrued_yield" not in colunas:
             conn.execute("ALTER TABLE staking_positions ADD COLUMN accrued_yield REAL DEFAULT 0")
+            conn.commit()
+        # O hash da linha STAKE_YIELD que sela cada rendimento.
+        colunas = {r[1] for r in conn.execute("PRAGMA table_info(staking_rewards)")}
+        if colunas and "tx_hash" not in colunas:
+            conn.execute("ALTER TABLE staking_rewards ADD COLUMN tx_hash TEXT")
             conn.commit()
     except sqlite3.OperationalError:
         pass
@@ -5031,7 +5037,8 @@ async def create_stake(req: StakeRequest, request: Request, x_session_token: Opt
         ).hex()
 
         # Typed so the wallet can say "stake" instead of "send". The balance
-        # filters only exclude CLAIM, MINING_FEE and UPTIME, so this still counts.
+        # filters only exclude the mint mirrors (CLAIM, MINING_FEE, UPTIME,
+        # STAKE_YIELD), so this still counts.
         c.execute('''
             INSERT INTO transactions
                 (hash, block_height, from_address, to_address, value, gas_price, timestamp, tx_type)
@@ -6382,11 +6389,20 @@ async def _distribute_staking_epoch():
         c.execute("UPDATE staking_positions SET accrued_yield = "
                   "COALESCE(accrued_yield, 0) + ? WHERE token_id = ?",
                   (premio, pos["token_id"]))
+        # A linha STAKE_YIELD espera o proximo bloco e prende o rendimento numa
+        # raiz. No saldo ela e espelho: o staker so recebe no UNSTAKE.
+        yield_tx_hash = "0x" + hashlib.sha256(
+            f"stake_yield_{epoch_id}_{pos['token_id']}_{pos['staker_address']}".encode()).hexdigest()
         c.execute(
             "INSERT INTO staking_rewards (epoch_id, token_id, staker_address, "
-            "reward_amount, weight_share, distributed_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "reward_amount, weight_share, distributed_at, tx_hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (epoch_id, pos["token_id"], pos["staker_address"], premio,
-             round(share * 100, 4), current_ts))
+             round(share * 100, 4), current_ts, yield_tx_hash))
+        c.execute(
+            "INSERT INTO transactions (hash, block_height, from_address, to_address, value, "
+            "gas_price, timestamp, tx_type, source_platform) "
+            "VALUES (?, 0, '0x0000000000000000000000000000000000000000', ?, ?, 0, ?, 'STAKE_YIELD', 'WEB3')",
+            (yield_tx_hash, pos["staker_address"], premio, current_ts))
 
     record_epoch_mint(c, epoch_id_hr, total_pago)
     conn.commit()

@@ -192,6 +192,8 @@ def main():
         [(t["hash"], t["to_address"], t["value"]) for t in txs if t.get("tx_type") == "CLAIM"],
         [(t["hash"], t["to_address"], t["value"]) for t in txs if t.get("tx_type") in ("MINING_FEE", "UPTIME")],
         [(m["wallet_address"], m["reward_amount"], m.get("tx_hash")) for m in mining],
+        [(t["hash"], t["to_address"], t["value"]) for t in txs if t.get("tx_type") == "STAKE_YIELD"],
+        [(s["staker_address"], s["reward_amount"], s.get("tx_hash")) for s in staking],
     )
     if not found:
         check("7. conferência A: saldo e linhas seladas batem", True,

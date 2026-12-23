@@ -107,7 +107,7 @@ def component(conn):
     for _ in range(len(edges) or 1):
         before = len(found)
         for a, b, tx_type in edges:
-            if tx_type in ("CLAIM", "MINING_FEE", "UPTIME"):
+            if tx_type in ("CLAIM", "MINING_FEE", "UPTIME", "STAKE_YIELD"):
                 continue  # a mint, not a transfer between holders
             if a in NOT_A_WALLET or b in NOT_A_WALLET:
                 continue

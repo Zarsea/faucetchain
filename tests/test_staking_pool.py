@@ -341,9 +341,22 @@ def test_o_unstake_paga_o_acumulado_e_nao_a_taxa(client):
     # destravada: depositada ha mais tempo que o lock
     tid, _ = posicao(100, tier=2, staker=conta,
                      idade=srv.TIER_CONFIG[2]["duration_seconds"] + 60)
+    saldo = lambda: asyncio.run(srv.get_user_balance(conta))["total_claim"]
+    antes = saldo()
     distribuir()
     esperado = acumulado(tid)
     assert esperado > 0, "nao acumulou nada para conferir"
+
+    # O rendimento tem a sua linha STAKE_YIELD esperando bloco, com o hash que
+    # staking_rewards guarda. No saldo ela e espelho: nada muda ate o unstake.
+    conn = srv.get_db_connection()
+    linha = conn.execute(
+        "SELECT t.block_height, t.value FROM staking_rewards s JOIN transactions t "
+        "ON t.hash = s.tx_hash AND t.tx_type = 'STAKE_YIELD' AND t.to_address = s.staker_address "
+        "WHERE s.token_id = ?", (tid,)).fetchone()
+    conn.close()
+    assert linha and linha[0] == 0 and abs(linha[1] - esperado) < 1e-9, linha
+    assert abs(saldo() - antes) < 1e-9, ("o rendimento entrou no saldo antes do unstake", antes, saldo())
 
     r = client.post("/api/staking/unstake",
                     json={"staker_address": conta, "token_id": tid},
@@ -352,6 +365,8 @@ def test_o_unstake_paga_o_acumulado_e_nao_a_taxa(client):
     corpo = r.json()
     assert abs(corpo["yield_paid"] - esperado) < 1e-6, (corpo["yield_paid"], esperado)
     assert abs(corpo["total_payout"] - (100 + esperado)) < 1e-6, corpo
+    # e o unstake o credita uma vez so
+    assert abs((saldo() - antes) - (100 + esperado)) < 1e-6, (antes, saldo(), esperado)
     taxa_antiga = 100 * srv.TIER_CONFIG[2]["yield_bp"] / 10000
     assert abs(corpo["yield_paid"] - taxa_antiga) > 1e-6, (
         "pagou exatamente a taxa antiga; o caminho velho continua vivo")

@@ -109,7 +109,7 @@ def no_negative_balances(c):
     """A balance below zero means something was spent twice.
 
     Balance is summed exactly as get_user_balance does it, including the
-    exclusion of CLAIM, MINING_FEE and UPTIME rows from transactions — those mirror
+    exclusion of CLAIM, MINING_FEE, UPTIME and STAKE_YIELD rows from transactions — those mirror
     mints already counted, and counting them again doubles every claim.
     """
     try:
@@ -122,7 +122,7 @@ def no_negative_balances(c):
     except sqlite3.OperationalError:
         return None
 
-    mirrors = "(tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME'))"
+    mirrors = "(tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME','STAKE_YIELD'))"
     for addr in addresses:
         balance = (
             _scalar(c, "SELECT COALESCE(SUM(amount), 0) FROM user_claims WHERE user_address = ?", (addr,))
@@ -249,7 +249,8 @@ def _units(v) -> int:
     return round(float(v) * 10**8)
 
 
-def tables_match_leaves(user_claims, claim_rows, fee_rows, mining_rows) -> list:
+def tables_match_leaves(user_claims, claim_rows, fee_rows, mining_rows,
+                        yield_rows=(), staking_rows=()) -> list:
     """Check A: every amount the balance sums has an identical sealed row.
 
     The balance adds user_claims and mining_rewards; the block roots pin rows of
@@ -262,6 +263,8 @@ def tables_match_leaves(user_claims, claim_rows, fee_rows, mining_rows) -> list:
       fee_rows     (hash, to, value) of MINING_FEE and UPTIME
       mining_rows  (wallet, amount, tx_hash) -- tx_hash None on rows written
                    before mining_rewards had the column
+      yield_rows   (hash, to, value) of STAKE_YIELD
+      staking_rows (staker, amount, tx_hash) of staking_rewards, same rule
 
     A reward with a tx_hash pairs with that fee only, and only if wallet and
     units agree. Rows from before the column fall back to wallet and units.
@@ -289,34 +292,39 @@ def tables_match_leaves(user_claims, claim_rows, fee_rows, mining_rows) -> list:
         if extra:
             findings.append(summary(check, extra, sum(k[2] * n for k, n in extra.items()), what))
 
-    by_hash = {r[0]: (r[1], _units(r[2])) for r in fee_rows}
-    used, loose = set(), []
-    rewards = Counter()
-    for r in mining_rows:
-        key = (r[0], _units(r[1]))
-        h = r[2] if len(r) > 2 else None
-        if h is None:
-            loose.append(key)
-        elif by_hash.get(h) == key and h not in used:
-            used.add(h)
-        else:
-            rewards[key] += 1  # points at no fee, or at a fee that says otherwise
-    fees = counted([r for r in fee_rows if r[0] not in used], lambda r: (r[1], _units(r[2])))
-    loose = Counter(loose)
-    matched = fees & loose
-    fees, rewards = fees - matched, rewards + (loose - matched)
-    if fees:
-        extra = fees
-        findings.append(summary("MINING_FEE or UPTIME outside the balance", extra,
-                                sum(k[1] * n for k, n in extra.items()),
-                                "MINING_FEE/UPTIME transactions with no mining_rewards row"))
-    if rewards:
-        # Uptime rewards paid before _distribute_epoch wrote an UPTIME row are
-        # here: nothing of them is in any block.
-        extra = rewards
-        findings.append(summary("mining reward without a transaction", extra,
-                                sum(k[1] * n for k, n in extra.items()),
-                                "mining_rewards rows with no MINING_FEE or UPTIME"))
+    def pair(tx_rows, credit_rows):
+        by_hash = {r[0]: (r[1], _units(r[2])) for r in tx_rows}
+        used, loose = set(), []
+        credits = Counter()
+        for r in credit_rows:
+            key = (r[0], _units(r[1]))
+            h = r[2] if len(r) > 2 else None
+            if h is None:
+                loose.append(key)
+            elif by_hash.get(h) == key and h not in used:
+                used.add(h)
+            else:
+                credits[key] += 1  # points at no row, or at a row that says otherwise
+        rows = counted([r for r in tx_rows if r[0] not in used], lambda r: (r[1], _units(r[2])))
+        loose = Counter(loose)
+        matched = rows & loose
+        return rows - matched, credits + (loose - matched)
+
+    # Uptime rewards paid before _distribute_epoch wrote an UPTIME row, and
+    # staking yield paid before STAKE_YIELD rows, land in the second finding
+    # of their pair: nothing of them is in any block.
+    for tx_rows, credit_rows, row_check, row_what, credit_check, credit_what in (
+        (fee_rows, mining_rows,
+         "MINING_FEE or UPTIME outside the balance", "MINING_FEE/UPTIME transactions with no mining_rewards row",
+         "mining reward without a transaction", "mining_rewards rows with no MINING_FEE or UPTIME"),
+        (yield_rows, staking_rows,
+         "STAKE_YIELD outside the balance", "STAKE_YIELD transactions with no staking_rewards row",
+         "staking reward without a transaction", "staking_rewards rows with no STAKE_YIELD"),
+    ):
+        rows, credits = pair(tx_rows, credit_rows)
+        for check, extra, what in ((row_check, rows, row_what), (credit_check, credits, credit_what)):
+            if extra:
+                findings.append(summary(check, extra, sum(k[1] * n for k, n in extra.items()), what))
     return findings
 
 
@@ -333,7 +341,15 @@ def tables_match_sealed_rows(c):
             mr = [(w, a, None) for w, a in c.execute("SELECT wallet_address, reward_amount FROM mining_rewards")]
     except sqlite3.OperationalError:
         return None
-    return tables_match_leaves(uc, cl, fee, mr) or None
+    yl = list(c.execute("SELECT hash, to_address, value FROM transactions WHERE tx_type = 'STAKE_YIELD'"))
+    try:
+        sr = list(c.execute("SELECT staker_address, reward_amount, tx_hash FROM staking_rewards"))
+    except sqlite3.OperationalError:
+        try:  # staking_rewards from before the tx_hash column
+            sr = [(w, a, None) for w, a in c.execute("SELECT staker_address, reward_amount FROM staking_rewards")]
+        except sqlite3.OperationalError:
+            sr = []  # no staking pool on this installation
+    return tables_match_leaves(uc, cl, fee, mr, yl, sr) or None
 
 
 CHECKS = (
@@ -369,6 +385,7 @@ def reconcile(conn) -> list:
 SCHEMA = (
     "CREATE TABLE user_claims (user_address TEXT, amount REAL, tx_hash TEXT)",
     "CREATE TABLE mining_rewards (wallet_address TEXT, reward_amount REAL, tx_hash TEXT)",
+    "CREATE TABLE staking_rewards (staker_address TEXT, reward_amount REAL, tx_hash TEXT)",
     "CREATE TABLE transactions (hash TEXT, from_address TEXT, to_address TEXT, "
     "value REAL, tx_type TEXT)",
     "CREATE TABLE staking_positions (token_id INTEGER, staker_address TEXT, "
@@ -463,6 +480,11 @@ def _self_check() -> None:
         # The uptime reward: mining_rewards with no transaction behind it.
         "mining reward without a transaction": (
             "INSERT INTO mining_rewards VALUES ('0xbb', 339.0, NULL)",),
+        "STAKE_YIELD outside the balance": (
+            "INSERT INTO transactions VALUES ('0xy', '0x0000000000000000000000000000000000000000', '0xbb', 2.5, 'STAKE_YIELD')",),
+        # Staking yield written only to staking_rewards, as before STAKE_YIELD.
+        "staking reward without a transaction": (
+            "INSERT INTO staking_rewards VALUES ('0xbb', 2.5, NULL)",),
     }
     for expected, rows in cases.items():
         found = [f.check for f in reconcile(_books(rows))]
@@ -537,6 +559,13 @@ def _self_check() -> None:
     uptime = ("INSERT INTO transactions VALUES ('0xu', '0x0000000000000000000000000000000000000000', '0xbb', 339.0, 'UPTIME')",
               "INSERT INTO mining_rewards VALUES ('0xbb', 339.0, '0xu')")
     assert reconcile(_books(uptime)) == [], "a paired uptime reward was flagged"
+
+    # Staking yield with its STAKE_YIELD row closes. A yield row and an uptime
+    # reward of the same size are different things and do not pair.
+    stake_yield = "INSERT INTO transactions VALUES ('0xy', '0x0000000000000000000000000000000000000000', '0xbb', 2.5, 'STAKE_YIELD')"
+    assert reconcile(_books((stake_yield, "INSERT INTO staking_rewards VALUES ('0xbb', 2.5, '0xy')"))) == []
+    crossed = {f.check for f in reconcile(_books((stake_yield, "INSERT INTO mining_rewards VALUES ('0xbb', 2.5, NULL)")))}
+    assert crossed == {"STAKE_YIELD outside the balance", "mining reward without a transaction"}, crossed
 
     # A voided position is recorded on purpose and is not a claim on anything.
     voided = ("INSERT INTO staking_positions VALUES (4, 'ghost@x.io', 777777777, 1)",)
