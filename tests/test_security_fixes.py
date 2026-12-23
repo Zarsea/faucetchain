@@ -163,9 +163,23 @@ def test_uptime_rewards_count_in_hourly_quota(client):
     conn.commit()
     conn.close()
 
+    wallet = "0x" + "ab" * 20
+    before = asyncio.run(srv.get_user_balance(wallet))["total_claim"]
     first = asyncio.run(srv._distribute_epoch())
     assert first["status"] == "distributed", first
     assert first["total_distributed"] <= 10 + 1e-9, first
+
+    # The reward now has an UPTIME row waiting for a block. The balance counts
+    # it once: mining_rewards credits it, the row is a mirror.
+    after = asyncio.run(srv.get_user_balance(wallet))["total_claim"]
+    assert abs((after - before) - first["total_distributed"]) < 1e-9, (before, after, first)
+    conn = db()
+    row = conn.execute(
+        "SELECT t.block_height, t.value FROM mining_rewards m JOIN transactions t "
+        "ON t.hash = m.tx_hash AND t.tx_type = 'UPTIME' AND t.to_address = m.wallet_address "
+        "WHERE m.node_id = 'node-test'").fetchone()
+    conn.close()
+    assert row is not None and row[0] == 0 and abs(row[1] - first["total_distributed"]) < 1e-9, row
 
     conn = db()
     _, mined, depleted = srv.get_hourly_epoch_state(conn.cursor(), now)

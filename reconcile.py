@@ -109,7 +109,7 @@ def no_negative_balances(c):
     """A balance below zero means something was spent twice.
 
     Balance is summed exactly as get_user_balance does it, including the
-    exclusion of CLAIM and MINING_FEE rows from transactions — those mirror
+    exclusion of CLAIM, MINING_FEE and UPTIME rows from transactions — those mirror
     mints already counted, and counting them again doubles every claim.
     """
     try:
@@ -122,7 +122,7 @@ def no_negative_balances(c):
     except sqlite3.OperationalError:
         return None
 
-    mirrors = "(tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE'))"
+    mirrors = "(tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME'))"
     for addr in addresses:
         balance = (
             _scalar(c, "SELECT COALESCE(SUM(amount), 0) FROM user_claims WHERE user_address = ?", (addr,))
@@ -259,7 +259,7 @@ def tables_match_leaves(user_claims, claim_rows, fee_rows, mining_rows) -> list:
     the public export, so the rule cannot drift between them.
 
       user_claims  (tx_hash, address, amount)   claim_rows  (hash, to, value) of CLAIM
-      fee_rows     (hash, to, value) of MINING_FEE
+      fee_rows     (hash, to, value) of MINING_FEE and UPTIME
       mining_rows  (wallet, amount, tx_hash) -- tx_hash None on rows written
                    before mining_rewards had the column
 
@@ -307,16 +307,16 @@ def tables_match_leaves(user_claims, claim_rows, fee_rows, mining_rows) -> list:
     fees, rewards = fees - matched, rewards + (loose - matched)
     if fees:
         extra = fees
-        findings.append(summary("MINING_FEE outside the balance", extra,
+        findings.append(summary("MINING_FEE or UPTIME outside the balance", extra,
                                 sum(k[1] * n for k, n in extra.items()),
-                                "MINING_FEE transactions with no mining_rewards row"))
+                                "MINING_FEE/UPTIME transactions with no mining_rewards row"))
     if rewards:
-        # Today this is the uptime reward: _distribute_epoch writes mining_rewards
-        # and no transaction, so nothing of it is in any block.
+        # Uptime rewards paid before _distribute_epoch wrote an UPTIME row are
+        # here: nothing of them is in any block.
         extra = rewards
         findings.append(summary("mining reward without a transaction", extra,
                                 sum(k[1] * n for k, n in extra.items()),
-                                "mining_rewards rows with no MINING_FEE"))
+                                "mining_rewards rows with no MINING_FEE or UPTIME"))
     return findings
 
 
@@ -325,7 +325,7 @@ def tables_match_sealed_rows(c):
     try:
         uc = list(c.execute("SELECT tx_hash, user_address, amount FROM user_claims"))
         cl = list(c.execute("SELECT hash, to_address, value FROM transactions WHERE tx_type = 'CLAIM'"))
-        fee = list(c.execute("SELECT hash, to_address, value FROM transactions WHERE tx_type = 'MINING_FEE'"))
+        fee = list(c.execute("SELECT hash, to_address, value FROM transactions WHERE tx_type IN ('MINING_FEE', 'UPTIME')"))
         try:
             mr = list(c.execute("SELECT wallet_address, reward_amount, tx_hash FROM mining_rewards"))
         except sqlite3.OperationalError:
@@ -458,7 +458,7 @@ def _self_check() -> None:
             "INSERT INTO user_claims VALUES ('0xcc', 6.264, 'demo_0fyj90e')",),
         "CLAIM row outside the balance": (
             "INSERT INTO transactions VALUES ('0x9', '0x0000000000000000000000000000000000000000', '0xcc', 5.0, 'CLAIM')",),
-        "MINING_FEE outside the balance": (
+        "MINING_FEE or UPTIME outside the balance": (
             "INSERT INTO transactions VALUES ('0xf', '0x0000000000000000000000000000000000000000', '0xbb', 1.398, 'MINING_FEE')",),
         # The uptime reward: mining_rewards with no transaction behind it.
         "mining reward without a transaction": (
@@ -531,7 +531,12 @@ def _self_check() -> None:
     for wrong in ("INSERT INTO mining_rewards VALUES ('0xbb', 5.0, '0xf')",
                   "INSERT INTO mining_rewards VALUES ('0xbb', 1.398, '0xg')"):
         found = {f.check for f in reconcile(_books((fee_row, wrong)))}
-        assert found == {"MINING_FEE outside the balance", "mining reward without a transaction"}, (wrong, found)
+        assert found == {"MINING_FEE or UPTIME outside the balance", "mining reward without a transaction"}, (wrong, found)
+
+    # An uptime reward with its UPTIME row closes, like a sealer fee.
+    uptime = ("INSERT INTO transactions VALUES ('0xu', '0x0000000000000000000000000000000000000000', '0xbb', 339.0, 'UPTIME')",
+              "INSERT INTO mining_rewards VALUES ('0xbb', 339.0, '0xu')")
+    assert reconcile(_books(uptime)) == [], "a paired uptime reward was flagged"
 
     # A voided position is recorded on purpose and is not a claim on anything.
     voided = ("INSERT INTO staking_positions VALUES (4, 'ghost@x.io', 777777777, 1)",)

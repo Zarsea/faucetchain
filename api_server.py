@@ -2950,7 +2950,7 @@ async def get_user_balance(address: str):
         pass
 
     # Incoming transfers
-    # NOTA (fix B1 — dupla contagem): as txs com tx_type CLAIM/MINING_FEE são
+    # NOTA (fix B1 — dupla contagem): as txs com tx_type CLAIM/MINING_FEE/UPTIME são
     # apenas ESPELHOS on-chain dos mints já contabilizados em user_claims e
     # mining_rewards pelo /api/mining/explore. Excluí-las aqui evita contar
     # o mesmo valor duas vezes. Transfers, settlements, microclaims e staking
@@ -2960,7 +2960,7 @@ async def get_user_balance(address: str):
         c.execute('''
             SELECT SUM(value) FROM transactions
             WHERE to_address = ?
-              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE'))
+              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME'))
         ''', (addr_lower,))
         res_in = c.fetchone()[0]
         incoming_total = res_in if res_in else 0.0
@@ -2973,7 +2973,7 @@ async def get_user_balance(address: str):
         c.execute('''
             SELECT SUM(value) FROM transactions
             WHERE from_address = ?
-              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE'))
+              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME'))
         ''', (addr_lower,))
         res_out = c.fetchone()[0]
         outgoing_total = res_out if res_out else 0.0
@@ -5031,7 +5031,7 @@ async def create_stake(req: StakeRequest, request: Request, x_session_token: Opt
         ).hex()
 
         # Typed so the wallet can say "stake" instead of "send". The balance
-        # filters only exclude CLAIM and MINING_FEE, so this still counts.
+        # filters only exclude CLAIM, MINING_FEE and UPTIME, so this still counts.
         c.execute('''
             INSERT INTO transactions
                 (hash, block_height, from_address, to_address, value, gas_price, timestamp, tx_type)
@@ -6284,11 +6284,19 @@ async def _distribute_epoch():
         reward = math.floor(epoch_pool * share * 1e6) / 1e6
         total_paid += reward
 
-        # Record reward
+        # Record reward. A linha UPTIME espera o proximo bloco (block_height 0)
+        # e entra na raiz como movimento; no saldo ela e espelho, como a
+        # MINING_FEE: quem credita e mining_rewards.
+        uptime_tx_hash = "0x" + hashlib.sha256(
+            f"uptime_{epoch_id}_{node['node_id']}_{node['wallet_address']}".encode()).hexdigest()
         c.execute('''
-            INSERT INTO mining_rewards (epoch_id, wallet_address, node_id, reward_amount, uptime_share, distributed_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (epoch_id, node["wallet_address"], node["node_id"], reward, round(share * 100, 2), current_ts))
+            INSERT INTO mining_rewards (epoch_id, wallet_address, node_id, reward_amount, uptime_share, distributed_at, tx_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ''', (epoch_id, node["wallet_address"], node["node_id"], reward, round(share * 100, 2), current_ts, uptime_tx_hash))
+        c.execute('''
+            INSERT INTO transactions (hash, block_height, from_address, to_address, value, gas_price, timestamp, tx_type, source_platform)
+            VALUES (?, 0, '0x0000000000000000000000000000000000000000', ?, ?, 0, ?, 'UPTIME', 'WEB3')
+        ''', (uptime_tx_hash, node["wallet_address"], reward, current_ts))
 
         # Update miner stats
         c.execute('''

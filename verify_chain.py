@@ -190,7 +190,7 @@ def main():
     found = tables_match_leaves(
         [(cl["tx_hash"], cl["user_address"], cl["amount"]) for cl in claims],
         [(t["hash"], t["to_address"], t["value"]) for t in txs if t.get("tx_type") == "CLAIM"],
-        [(t["hash"], t["to_address"], t["value"]) for t in txs if t.get("tx_type") == "MINING_FEE"],
+        [(t["hash"], t["to_address"], t["value"]) for t in txs if t.get("tx_type") in ("MINING_FEE", "UPTIME")],
         [(m["wallet_address"], m["reward_amount"], m.get("tx_hash")) for m in mining],
     )
     if not found:
