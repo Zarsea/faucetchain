@@ -32,6 +32,12 @@ jobs:
       - name: Sequencer security checks
         run: python tests/test_security_fixes.py
 
+      - name: Staking pool
+        run: python tests/test_staking_pool.py
+
+      - name: Notary signs only when check A passes
+        run: python tests/test_notary_gate.py
+
       - name: The site route serves nothing outside dist/
         run: python tests/test_spa_path_traversal.py
 

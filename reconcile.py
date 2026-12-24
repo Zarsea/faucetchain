@@ -386,7 +386,21 @@ def tables_match_sealed_rows(c):
             sr = [(w, a, None) for w, a in c.execute("SELECT staker_address, reward_amount FROM staking_rewards")]
         except sqlite3.OperationalError:
             sr = []  # no staking pool on this installation
-    return tables_match_leaves(uc, cl, fee, mr, yl, sr) or None
+    return tables_match_leaves(uc, cl, fee, mr, yl, sr, frozen=_checkpoint_sealed(c)) or None
+
+
+def _checkpoint_sealed(c) -> bool:
+    """The block at LEAF_V2_FROM_HEIGHT exists, so it carries the CHECKPOINT
+    leaf. ponytail: trusts that block's root; verify_chain is what recomputes
+    the checkpoint from the export."""
+    h = int(os.getenv("LEAF_V2_FROM_HEIGHT", "0"))
+    if not h:
+        return False
+    try:
+        return c.execute("SELECT 1 FROM blocks WHERE height = ? AND merkle_root IS NOT NULL",
+                         (h,)).fetchone() is not None
+    except sqlite3.OperationalError:
+        return False
 
 
 CHECKS = (
@@ -624,6 +638,16 @@ def _self_check() -> None:
     assert found == {"claim without its CLAIM row"}, found
     found = {f.check for f in tables_match_leaves([], [], [], [("0xbb", 1.0, "0xnone")], frozen=True)}
     assert found == {"mining reward without a transaction"}, found
+    # Against the database: the old uptime row stops counting once the block at
+    # LEAF_V2_FROM_HEIGHT is sealed, and not before.
+    old_uptime = ("INSERT INTO mining_rewards VALUES ('0xbb', 339.0, NULL)",
+                  "CREATE TABLE blocks (height INTEGER, merkle_root TEXT)")
+    os.environ["LEAF_V2_FROM_HEIGHT"] = "7"
+    try:
+        assert {f.check for f in reconcile(_books(old_uptime))} == {"mining reward without a transaction"}
+        assert reconcile(_books(old_uptime + ("INSERT INTO blocks VALUES (7, '0xroot')",))) == []
+    finally:
+        del os.environ["LEAF_V2_FROM_HEIGHT"]
 
     # A voided position is recorded on purpose and is not a claim on anything.
     voided = ("INSERT INTO staking_positions VALUES (4, 'ghost@x.io', 777777777, 1)",)

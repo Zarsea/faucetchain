@@ -26,6 +26,8 @@ import json
 import sqlite3
 import logging
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from reconcile import tables_match_sealed_rows  # noqa: E402  (raiz do repositório)
 from dotenv import load_dotenv
 from eth_account import Account
 from eth_account.messages import encode_defunct
@@ -131,6 +133,16 @@ def notarize_pending_epochs():
     tip = c.fetchone()[0]
     if tip < 0:
         logger.info("Cadeia vazia — nada a ancorar.")
+        conn.close()
+        return []
+
+    # Só assina se a conferência A passa: um root assinado diz que os saldos
+    # têm bloco por trás, e isso não pode valer enquanto houver crédito solto.
+    achados = tables_match_sealed_rows(c)
+    if achados:
+        for f in achados:
+            logger.error(f"❌ Conferência A: {f}")
+        logger.error("Nenhum epoch assinado até a conferência A passar.")
         conn.close()
         return []
 
