@@ -16,6 +16,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="faucetchain-settlement-")
 os.chdir(TMP)  # api_server and indexer_service open 'blockchain.db' relative to cwd
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from assina_registro import carteira, registrar  # noqa: E402
 
 OPERATOR_TOKEN = "op_" + "7" * 32
 os.environ["SETTLEMENT_OPERATOR_TOKEN"] = OPERATOR_TOKEN
@@ -495,9 +497,8 @@ def test_a_click_on_a_partner_faucet_drips_the_campaign_budget(client):
     """
     import distribution
 
-    faucet = "0x" + "c1" * 20
-    reg = client.post("/api/faucethub/register",
-                      json={"name": "Partner Faucet", "wallet_address": faucet})
+    faucet = carteira("settlement-c1")
+    reg = registrar(client, "Partner Faucet", faucet)
     assert reg.status_code == 200, reg.text
     api_key = reg.json()["api_key"]
 
@@ -558,10 +559,8 @@ def test_the_treasury_share_reaches_the_batch_instead_of_the_partner(client):
     same root, the same proof. This test is the arithmetic that says the two
     books now agree.
     """
-    faucet = "0x" + "d4" * 20
-    api_key = client.post("/api/faucethub/register",
-                          json={"name": "Treasury Faucet", "wallet_address": faucet}
-                          ).json()["api_key"]
+    faucet = carteira("settlement-d4")
+    api_key = registrar(client, "Treasury Faucet", faucet).json()["api_key"]
 
     campaign = 90310
     assert client.post("/api/solana/campaign",
@@ -630,10 +629,8 @@ def test_a_faucet_may_name_its_user_by_solana_address(client):
     key, and a faucet running PHP on shared hosting should not have to acquire
     either to integrate — so the derivation happens here.
     """
-    faucet = "0x" + "e7" * 20
-    api_key = client.post("/api/faucethub/register",
-                          json={"name": "Parceiro", "wallet_address": faucet}
-                          ).json()["api_key"]
+    faucet = carteira("settlement-e7")
+    api_key = registrar(client, "Parceiro", faucet).json()["api_key"]
 
     # A wallet untouched by the rest of this file: one already linked somewhere
     # signs in to that account instead, which is its own test above.
@@ -662,9 +659,8 @@ def test_a_faucet_may_name_its_user_by_solana_address(client):
 def test_the_budget_is_a_ceiling_not_a_suggestion(client):
     """A root the vault cannot cover is refused on-chain, and that refusal costs
     everyone in the batch. So the budget stops the credit, not the publish."""
-    faucet = "0x" + "c2" * 20
-    api_key = client.post("/api/faucethub/register",
-                          json={"name": "Nearly Empty", "wallet_address": faucet}).json()["api_key"]
+    faucet = carteira("settlement-c2")
+    api_key = registrar(client, "Nearly Empty", faucet).json()["api_key"]
     campaign = 90211
     client.post("/api/solana/campaign",
                 json={"campaign_id": campaign, "sponsor": WALLET_C, "mint": WALLET_B}, headers=OP)
@@ -693,8 +689,8 @@ def test_the_budget_is_a_ceiling_not_a_suggestion(client):
 
 def test_a_faucet_cannot_enrol_itself_in_someone_elses_budget(client):
     """The campaign declares where it appears. A faucet does not opt in."""
-    faucet = "0x" + "c3" * 20
-    client.post("/api/faucethub/register", json={"name": "Opportunist", "wallet_address": faucet})
+    faucet = carteira("settlement-c3")
+    registrar(client, "Opportunist", faucet)
     campaign = 90212
     client.post("/api/solana/campaign",
                 json={"campaign_id": campaign, "sponsor": WALLET_C, "mint": WALLET_B}, headers=OP)

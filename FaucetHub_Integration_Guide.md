@@ -109,9 +109,13 @@ Content-Type: application/json
 ```json
 {
     "name": "My Faucet",
-    "wallet_address": "0x84da...seu_endereco_aqui"
+    "wallet_address": "0x84da...seu_endereco_aqui",
+    "signature": "0x...",
+    "sig_timestamp": 1789618329
 }
 ```
+
+The wallet itself signs the registration (EIP-191), because the key pays out from its balance. The simplest way is the Connect your faucet screen. By hand, sign the sentence that starts `FaucetChain: register this wallet as a faucet` (built by `faucet_register_message` in settlement.py) and send `signature` and `sig_timestamp`.
 
 ### A successful response (200)
 
@@ -129,7 +133,7 @@ Content-Type: application/json
 ```bash
 curl -X POST https://www.faucetchain.com.br/api/faucethub/register \
   -H "Content-Type: application/json" \
-  -d '{"name": "Minha Faucet", "wallet_address": "0x84da..."}'
+  -d '{"name": "Minha Faucet", "wallet_address": "0x84da...", "signature": "0x...", "sig_timestamp": 1789618329}'
 ```
 
 ### With JavaScript (fetch)
@@ -140,7 +144,9 @@ const response = await fetch('https://www.faucetchain.com.br/api/faucethub/regis
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
         name: 'My Faucet',
-        wallet_address: '0x84da...'
+        wallet_address: '0x84da...',
+        signature,      // await signer.signMessage(sentence), by that wallet
+        sig_timestamp   // the timestamp inside the signed sentence
     })
 });
 
@@ -156,7 +162,9 @@ import requests
 
 resp = requests.post('https://www.faucetchain.com.br/api/faucethub/register', json={
     'name': 'My Faucet',
-    'wallet_address': '0x84da...'
+    'wallet_address': '0x84da...',
+    'signature': signature,          # EIP-191 by that wallet
+    'sig_timestamp': sig_timestamp,  # the timestamp inside the signed sentence
 })
 
 data = resp.json()

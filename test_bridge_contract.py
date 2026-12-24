@@ -24,6 +24,8 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from assina_registro import assinatura, carteira, registrar  # noqa: E402
 
 # A real Phantom-shaped key, base58, 32 bytes decoded. The bridge sends exactly
 # this kind of string -- not an 0x address -- because it is what a faucet has.
@@ -51,14 +53,11 @@ def main() -> int:
     operator = {"X-Operator-Token": "operator-test-token"}
 
     # --- the partner registers, exactly as the integration guide says -------
-    r = client.post("/api/faucethub/register", json={
-        "name": "FaucetHunter",
-        "wallet_address": "0x" + "11" * 20,
-    })
+    faucet = carteira("bridge-contract")
+    r = registrar(client, "FaucetHunter", faucet)
     assert r.status_code == 200, r.text
     api_key = r.json().get("api_key")
     assert api_key, f"registration returned no key: {r.text}"
-    faucet = "0x" + "11" * 20
 
     # --- a funded campaign, enrolled in that faucet -------------------------
     campaign_id = 990001

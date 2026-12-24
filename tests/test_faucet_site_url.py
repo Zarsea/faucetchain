@@ -15,6 +15,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="faucetchain-url-")
 os.chdir(TMP)  # api_server abre 'blockchain.db' relativo ao cwd
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from assina_registro import carteira, registrar  # noqa: E402
 
 os.environ.setdefault("PASSWORD_SALT", "test-salt")
 
@@ -39,16 +41,14 @@ _n = [0]
 def _par():
     _n[0] += 1
     s = "%02x" % _n[0]
-    return "0x" + s * 20, "0x" + "cd" + s * 19
+    return carteira(f"site-url-{s}"), "0x" + "cd" + s * 19
 
 
 def _torneira(client, site_url=SITE):
     """Registra uma torneira nova e devolve (api_key, torneira, usuario)."""
     torneira, usuario = _par()
-    corpo = {"name": "FaucetHunter", "wallet_address": torneira}
-    if site_url is not None:
-        corpo["site_url"] = site_url
-    r = client.post("/api/faucethub/register", json=corpo)
+    extra = {} if site_url is None else {"site_url": site_url}
+    r = registrar(client, "FaucetHunter", torneira, **extra)
     assert r.status_code == 200, r.text
     return r.json()["api_key"], torneira, usuario
 

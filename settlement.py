@@ -235,6 +235,18 @@ def api_key_reveal_message(faucet, chain_id, ts) -> str:
     )
 
 
+def faucet_register_message(faucet, chain_id, ts) -> str:
+    return action_message(
+        "register this wallet as a faucet",
+        "Signing lists this wallet as a faucet and issues its API key. That key "
+        "pays out from this wallet's balance, so only the wallet's owner can ask "
+        "for it.",
+        [("Faucet", faucet)],
+        chain_id,
+        ts,
+    )
+
+
 def api_key_rotate_message(faucet, chain_id, ts) -> str:
     return action_message(
         "replace your API key",
@@ -419,6 +431,8 @@ def _self_check() -> None:
          "69e5efc150fe3fda180dd0303c0c1dfd6445516ce9071426131e47f96e30eaf2"),
         (api_key_rotate_message, (FAUCET,),
          "bd7d160423c8c213e2422fb19c2fd0fe55aa921e9ec8b289b30cdb14a20b6fa9"),
+        (faucet_register_message, (FAUCET,),
+         "be4f2f778fd5c00643d206a101fcfa61a39c19ff2ea828031d9c7614edd8b116"),
         (reserve_declare_message, (FAUCET, 2500.0),
          "0b5dc077e0c05a99007528273214d4293d882da6117d47037a8ed2dc6b48fc49"),
         (faucetpay_link_message, (FAUCET, FP_ADDR),

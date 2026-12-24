@@ -9,6 +9,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(tempfile.mkdtemp(prefix="faucetchain-segredos-"))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from assina_registro import carteira as carteira_de, registrar  # noqa: E402
 os.environ.setdefault("PASSWORD_SALT", "test-salt")
 
 import indexer_service  # noqa: E402
@@ -25,9 +27,9 @@ HEX64 = "a" * 64
 USUARIO = "0x" + "cd" * 20
 
 
-def registrar_torneira(client, carteira, **extra):
-    corpo = {"name": "T", "wallet_address": carteira, **extra}
-    return client.post("/api/faucethub/register", json=corpo)
+def registrar_torneira(client, semente, **extra):
+    nome = extra.pop("name", "T")
+    return registrar(client, nome, carteira_de(semente), **extra)
 
 
 def main():

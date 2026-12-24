@@ -18,7 +18,9 @@ import {
     CubeIcon, ShieldCheckIcon, SparklesIcon, BoltIcon,
     LoadingIcon, ChartBarIcon, SignalIcon,
 } from './IconComponents';
-import { useAuth } from './AuthContext';
+import { useAuth, sessionHeaders } from './AuthContext';
+import { signAction } from '../utils/actionSignature';
+import { faucetRegisterMessage } from '../utils/actionMessage';
 import { dataLocal, numeroLocal, useLanguage } from './LanguageContext';
 import { API_BASE_URL } from '../apiConfig';
 
@@ -70,7 +72,7 @@ const Snippet: React.FC<{ label: string; code: string }> = ({ label, code }) => 
 };
 
 export const ConnectFaucet: React.FC = () => {
-    const { isConnected, userAddress } = useAuth();
+    const { isConnected, userAddress, authMethod } = useAuth();
     // `tri` e nao `lang`: aqui havia `const pt = lang !== 'en'` e dezoito
     // ternarios binarios. Quem escolhia espanhol caia no ramo `pt` e recebia a
     // tela inteira em portugues -- em `ConnectFaucet`, que e por onde um
@@ -104,12 +106,14 @@ export const ConnectFaucet: React.FC = () => {
         e.preventDefault();
         setError(''); setBusy(true); setFreshKey(null);
         try {
+            // Sem campo de endereço: a torneira nasce na conta logada, que assina
+            // o cadastro. A chave paga do saldo dela, então ninguém mais pode pedi-la.
+            const faucet = (userAddress || '').trim().toLowerCase();
+            const sig = await signAction(authMethod, (ts) => faucetRegisterMessage(faucet, ts));
             const res = await fetch(`${API_BASE_URL}/api/faucethub/register`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                // Sem campo de endereço: a torneira nasce na conta logada, que é
-                // a única que consegue revelar ou rotacionar a chave depois.
-                body: JSON.stringify({ name, wallet_address: userAddress }),
+                headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
+                body: JSON.stringify({ name, wallet_address: faucet, ...sig }),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || (tri('Could not register.', 'Não foi possível registrar.', 'No se pudo registrar.')));

@@ -23,8 +23,10 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from assina_registro import assinatura, carteira, registrar  # noqa: E402
 
-FAUCET = "0x1b021998f6297936986bcc34f6fdc1cd5c82af06"
+FAUCET = carteira("faucetpay-identity")
 FP_ADDRESS = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT"
 FP_HASH = "dev-hash-aaa"
 OPERATOR = "test-operator-token"
@@ -50,8 +52,17 @@ def main() -> int:
 
     # A faucet of our own. register hands the key back once, which is fine:
     # that response goes to whoever proved they could create it.
+    # Cadastrar uma carteira entrega uma chave que paga do saldo dela, entao
+    # so o dono cadastra: sem assinatura, ou assinado por outra carteira, nao.
     r = client.post("/api/faucethub/register",
-                    json={"name": "Torneira de teste", "wallet_address": FAUCET})
+                    json={"name": "Intrusa", "wallet_address": FAUCET})
+    assert r.status_code == 401, f"register without a signature returned {r.status_code}"
+    r = client.post("/api/faucethub/register",
+                    json={"name": "Intrusa", "wallet_address": FAUCET,
+                          **assinatura(carteira("faucetpay-intrusa"))})
+    assert r.status_code == 401, f"register signed by another wallet returned {r.status_code}"
+
+    r = registrar(client, "Torneira de teste", FAUCET)
     assert r.status_code == 200, (r.status_code, r.text)
     real_key = r.json()["api_key"]
     assert real_key

@@ -1075,6 +1075,8 @@ class FaucetRegisterRequest(BaseModel):
     name: str
     wallet_address: str
     site_url: Optional[str] = None
+    signature: Optional[str] = None
+    sig_timestamp: Optional[int] = None
 
     @validator("name")
     def nome_curto(cls, v):
@@ -1094,7 +1096,8 @@ class FaucetRegisterRequest(BaseModel):
         return v
 
 @app.post("/api/faucethub/register")
-async def register_faucet(req: FaucetRegisterRequest, request: Request):
+async def register_faucet(req: FaucetRegisterRequest, request: Request,
+                          x_session_token: Optional[str] = Header(None)):
     # Cada registro devolve uma chave de API. Sem teto, um laco fabrica
     # torneiras e chaves ate encher a tabela.
     if not within_rate("register", request.client.host, REGISTER_HOURLY_PER_IP):
@@ -1103,7 +1106,15 @@ async def register_faucet(req: FaucetRegisterRequest, request: Request):
         wallet_lower = normalize_address(req.wallet_address)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-        
+
+    # A chave que sai daqui paga do saldo desta carteira (/settle). Sem prova
+    # de dono, registrar a carteira de outra pessoa entregava o saldo dela.
+    require_action_signature(
+        wallet_lower,
+        settlement.faucet_register_message(wallet_lower, CHAIN_ID, req.sig_timestamp or 0),
+        req.signature, req.sig_timestamp, x_session_token
+    )
+
     conn = get_db_connection()
     c = conn.cursor()
     api_key = generate_api_key()

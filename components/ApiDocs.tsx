@@ -135,7 +135,9 @@ export const ApiDocs: React.FC = () => {
                             <pre className="mt-3 text-[10px] text-brand-muted bg-brand-bg/50 p-2 rounded overflow-x-auto">
 {`{
     "name": "My Faucet",
-    "wallet_address": "0x84da..."
+    "wallet_address": "0x84da...",
+    "signature": "0x…",        // EIP-191, by that wallet
+    "sig_timestamp": 1789618329
 }
 
 → 200

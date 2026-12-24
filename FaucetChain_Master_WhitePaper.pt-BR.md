@@ -506,12 +506,13 @@ que esta rede afirma pode ser conferido de fora dela.
 
 ### Se você opera uma torneira
 
-Registre uma vez e guarde a chave como segredo no seu servidor.
+Registre uma vez e guarde a chave como segredo no seu servidor. A própria carteira assina o cadastro (EIP-191), porque a chave paga do saldo dela. O caminho mais simples é a tela Conectar torneira. À mão, assine a frase que começa com `FaucetChain: register this wallet as a faucet` (montada por `faucet_register_message`, em settlement.py) e envie `signature` e `sig_timestamp`.
 
 ```
 curl -X POST https://www.faucetchain.com.br/api/faucethub/register \
   -H "Content-Type: application/json" \
-  -d '{"name":"My Faucet","wallet_address":"0x...","site_url":"https://myfaucet.example"}'
+  -d '{"name":"My Faucet","wallet_address":"0x...","site_url":"https://myfaucet.example",
+       "signature":"0x...","sig_timestamp":1789618329}'
 ```
 
 Depois, uma chamada por claim, do seu servidor, depois do seu próprio commit,

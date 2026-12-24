@@ -29,8 +29,10 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from assina_registro import assinatura, carteira, registrar  # noqa: E402
 
-FAUCET = "0x" + "11" * 20      # torneira sem dono que assine
+FAUCET = carteira("reserve-sem-dono")  # torneira cujo dono nao assina a reserva
 DONO = "0x" + "33" * 20        # torneira aberta pelo painel, conta custodial
 OUTRO = "0x" + "44" * 20
 USUARIO = "0x" + "55" * 20
@@ -80,12 +82,15 @@ def main() -> int:
     conn.close()
     assert api_server.is_custodial_address(DONO), "a conta do dono nao ficou custodial"
 
-    for nome, w in (("Sem Dono", FAUCET), ("Torneira do Dono", DONO)):
-        r = client.post("/api/faucethub/register", json={"name": nome, "wallet_address": w})
-        assert r.status_code == 200, r.text
-
     sess = api_server.issue_session(DONO)["session_token"]
     dono_hdr = {"X-Session-Token": sess}
+
+    r = registrar(client, "Sem Dono", FAUCET)
+    assert r.status_code == 200, r.text
+    # conta custodial: o cadastro vale pela sessao dela, nao por assinatura
+    r = client.post("/api/faucethub/register", headers=dono_hdr,
+                    json={"name": "Torneira do Dono", "wallet_address": DONO})
+    assert r.status_code == 200, r.text
 
     # --- quem pode declarar ---------------------------------------------
     # sem assinatura: o endereco esta no diretorio publico e nao autoriza nada

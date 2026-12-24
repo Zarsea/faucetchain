@@ -494,12 +494,13 @@ deliberate: what this network claims can be checked from outside it.
 
 ### If you run a faucet
 
-Register once, and store the key as a secret on your server.
+Register once, and store the key as a secret on your server. The wallet itself signs the registration (EIP-191), because the key pays out from its balance. The simplest way is the Connect your faucet screen. By hand, sign the sentence that starts `FaucetChain: register this wallet as a faucet` (built by `faucet_register_message` in settlement.py) and send `signature` and `sig_timestamp`.
 
 ```
 curl -X POST https://www.faucetchain.com.br/api/faucethub/register \
   -H "Content-Type: application/json" \
-  -d '{"name":"My Faucet","wallet_address":"0x...","site_url":"https://myfaucet.example"}'
+  -d '{"name":"My Faucet","wallet_address":"0x...","site_url":"https://myfaucet.example",
+       "signature":"0x...","sig_timestamp":1789618329}'
 ```
 
 Then one call per claim, from your server, after your own commit, with a short

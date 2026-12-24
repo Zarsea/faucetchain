@@ -34,6 +34,8 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from assina_registro import assinatura, carteira, registrar  # noqa: E402
 SOLANA_WALLET = "EL5HubafFFn3XLmzXatb6vrEcwXnAPZGjpPAvpkmjLzA"
 
 
@@ -55,11 +57,10 @@ def main() -> int:
     client = TestClient(api_server.app)
     op = {"X-Operator-Token": "operator-test-token"}
 
-    r = client.post("/api/faucethub/register", json={
-        "name": "FaucetHunter", "wallet_address": "0x" + "11" * 20})
+    faucet = carteira("silent-skip")
+    r = registrar(client, "FaucetHunter", faucet)
     assert r.status_code == 200, r.text
     api_key = r.json()["api_key"]
-    faucet = "0x" + "11" * 20
 
     def inscreve(campaign_id, budget=None):
         r = client.post("/api/solana/campaign", json={

@@ -316,9 +316,9 @@ export const ConnectYourFaucet: React.FC<Props> = ({ onBack }) => {
                                          'Registre su grifo')}>
                     <p className="text-white/50 text-sm leading-relaxed mb-3">
                         {tri(
-                            'Self-serve. The response carries your API key once and never again — we store only its hash, so nothing can hand it back to you later.',
-                            'Autoatendimento. A resposta traz sua chave de API uma vez e nunca mais — guardamos só o hash dela, então nada consegue devolvê-la a você depois.',
-                            'Autoservicio. La respuesta trae su clave de API una vez y nunca más — guardamos solo su hash, así que nada puede devolvérsela después.')}
+                            'Self-serve, signed by the faucet wallet itself (EIP-191): the key pays out from that wallet, so only its owner can ask for it. The simplest way is the Connect your faucet screen. The response carries your API key once and never again — we store only its hash, so nothing can hand it back to you later.',
+                            'Autoatendimento, assinado pela própria carteira da torneira (EIP-191): a chave paga do saldo dela, então só o dono pode pedi-la. O caminho mais simples é a tela Conectar torneira. A resposta traz sua chave de API uma vez e nunca mais — guardamos só o hash dela, então nada consegue devolvê-la a você depois.',
+                            'Autoservicio, firmado por la propia billetera del grifo (EIP-191): la clave paga del saldo de esa billetera, así que solo su dueño puede pedirla. El camino más simple es la pantalla Conectar grifo. La respuesta trae su clave de API una vez y nunca más — guardamos solo su hash, así que nada puede devolvérsela después.')}
                     </p>
                     <Copiavel
                         rotulo="POST /api/faucethub/register"
@@ -326,7 +326,9 @@ export const ConnectYourFaucet: React.FC<Props> = ({ onBack }) => {
   -H "Content-Type: application/json" \\
   -d '{"name":"My Faucet",
        "wallet_address":"0xYourFaucetWallet",
-       "site_url":"https://myfaucet.example"}'`}
+       "site_url":"https://myfaucet.example",
+       "signature":"0x...",
+       "sig_timestamp":1789618329}'`}
                     />
                 </Passo>
 

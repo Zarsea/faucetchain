@@ -16,6 +16,8 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(tempfile.mkdtemp(prefix="faucetchain-caucao-"))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from assina_registro import carteira, registrar as registrar_assinado  # noqa: E402
 os.environ.setdefault("PASSWORD_SALT", "test-salt")
 
 import indexer_service  # noqa: E402
@@ -40,10 +42,10 @@ def caucionar(torneira, valor):
 
 with TestClient(api_server.app) as client:
     def registrar(byte):
-        carteira = "0x" + byte * 20
-        r = client.post("/api/faucethub/register", json={"name": "T" + byte, "wallet_address": carteira})
+        wallet = carteira(f"escrow-{byte}")
+        r = registrar_assinado(client, "T" + byte, wallet)
         assert r.status_code == 200, r.text
-        return carteira, {"X-Api-Key": r.json()["api_key"]}
+        return wallet, {"X-Api-Key": r.json()["api_key"]}
 
     def resolver(usuario):
         d = client.get("/api/poc/challenge").json()

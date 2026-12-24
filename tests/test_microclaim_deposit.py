@@ -18,6 +18,8 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(tempfile.mkdtemp(prefix="faucetchain-deposito-"))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from assina_registro import carteira, registrar  # noqa: E402
 os.environ.setdefault("PASSWORD_SALT", "test-salt")
 
 import api_server  # noqa: E402
@@ -25,8 +27,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 USUARIO = "0x" + "55" * 20
 ESTRANHO = "0x" + "66" * 20
-TORNEIRA = "0x" + "77" * 20
-OUTRA = "0x" + "88" * 20
+TORNEIRA = carteira("deposito-torneira")
+OUTRA = carteira("deposito-outra")
 
 api_server.init_users_table()
 api_server.init_faucet_registry_table()
@@ -52,7 +54,7 @@ conn.commit()
 conn.close()
 
 for nome, w in (("Torneira", TORNEIRA), ("Outra", OUTRA)):
-    r = client.post("/api/faucethub/register", json={"name": nome, "wallet_address": w})
+    r = registrar(client, nome, w)
     assert r.status_code == 200, r.text
 
 conn = api_server.get_db_connection()

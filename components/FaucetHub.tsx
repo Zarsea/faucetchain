@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { API_BASE_URL } from '../apiConfig';
 import { useAuth, sessionHeaders } from './AuthContext';
-import { signAction } from '../utils/actionSignature';import { withdrawMessage, depositMessage, apiKeyRotateMessage, reserveDeclareMessage } from '../utils/actionMessage';
+import { signAction } from '../utils/actionSignature';import { withdrawMessage, depositMessage, apiKeyRotateMessage, reserveDeclareMessage, faucetRegisterMessage } from '../utils/actionMessage';
 import { dataHoraLocal, dataLocal, numeroLocal, useLanguage } from './LanguageContext';
 import {
     ArrowPathIcon, BoltIcon, ChartBarIcon, CheckCircleIcon, CodeBracketIcon, FaucetChainLogoIcon,
@@ -80,7 +80,6 @@ export const FaucetHub: React.FC<FaucetHubProps> = ({ onBack }) => {
     const [loading, setLoading] = useState(true);
     const [showRegister, setShowRegister] = useState(false);
     const [newName, setNewName] = useState("");
-    const [newWallet, setNewWallet] = useState("");
     const [registerError, setRegisterError] = useState("");
     const [generatedKey, setGeneratedKey] = useState<string | null>(null);
     const [selectedFaucet, setSelectedFaucet] = useState<string | null>(null);
@@ -267,10 +266,15 @@ export const FaucetHub: React.FC<FaucetHubProps> = ({ onBack }) => {
         setRegisterError("");
         setGeneratedKey(null);
         try {
+            // A chave que o cadastro devolve paga do saldo desta carteira, entao
+            // so a carteira conectada se cadastra, e assinando.
+            if (!userAddress) throw new Error(tri('Connect your wallet first.', 'Conecte sua carteira primeiro.', 'Conecte su billetera primero.'));
+            const faucet = userAddress.trim().toLowerCase();
+            const sig = await signAction(authMethod, (ts) => faucetRegisterMessage(faucet, ts));
             const res = await fetch(`${API_BASE_URL}/api/faucethub/register`, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name: newName, wallet_address: newWallet })
+                headers: { "Content-Type": "application/json", ...sessionHeaders() },
+                body: JSON.stringify({ name: newName, wallet_address: faucet, ...sig })
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || "Registration failed");
@@ -713,14 +717,11 @@ const formataCobertura = (c: number): string =>
                                                     className={field}
                                                     required
                                                 />
-                                                <input
-                                                    id="faucethub-register-wallet"
-                                                    type="text" placeholder={tri('Wallet address (0x...)', 'Endereço da carteira (0x...)',
-                                                                                 'Dirección de la billetera (0x...)')} value={newWallet}
-                                                    onChange={e => setNewWallet(e.target.value)}
-                                                    className={`${field} font-mono`}
-                                                    required
-                                                />
+                                                <p id="faucethub-register-wallet" className="text-brand-secondary/80 text-xs font-mono break-all">
+                                                    {userAddress || tri('Connect your wallet first: it signs the registration.',
+                                                                        'Conecte sua carteira primeiro: ela assina o cadastro.',
+                                                                        'Conecte su billetera primero: ella firma el registro.')}
+                                                </p>
                                                 {registerError && <p className="text-red-300 text-xs">{registerError}</p>}
                                                 <button type="submit" className={`${btnPrimary} w-full min-h-[40px] text-sm`}>
                                                     {tri('Link to FaucetHub', 'Vincular ao FaucetHub',
@@ -750,7 +751,7 @@ const formataCobertura = (c: number): string =>
                                                 </code>
                                             </div>
                                             <button
-                                                onClick={() => { setShowRegister(false); setGeneratedKey(null); setNewName(""); setNewWallet(""); }}
+                                                onClick={() => { setShowRegister(false); setGeneratedKey(null); setNewName(""); }}
                                                 className={`${btnGhost} w-full min-h-[40px] text-sm`}
                                             >
                                                 Close

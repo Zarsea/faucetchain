@@ -65,6 +65,10 @@ CASES = {
         settlement.api_key_reveal_message(FAUCET, "7777", TS_FIXED),
         f"apiKeyRevealMessage({FAUCET!r}, {TS_FIXED})",
     ),
+    "faucetRegister": (
+        settlement.faucet_register_message(FAUCET, "7777", TS_FIXED),
+        f"faucetRegisterMessage({FAUCET!r}, {TS_FIXED})",
+    ),
     "apiKeyRotate": (
         settlement.api_key_rotate_message(FAUCET, "7777", TS_FIXED),
         f"apiKeyRotateMessage({FAUCET!r}, {TS_FIXED})",
