@@ -83,6 +83,7 @@ export const ConnectFaucet: React.FC = () => {
     const [mine, setMine] = useState<MyFaucet[]>([]);
     const [loading, setLoading] = useState(true);
     const [name, setName] = useState('');
+    const [site, setSite] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [freshKey, setFreshKey] = useState<string | null>(null);
@@ -113,12 +114,12 @@ export const ConnectFaucet: React.FC = () => {
             const res = await fetch(`${API_BASE_URL}/api/faucethub/register`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
-                body: JSON.stringify({ name, wallet_address: faucet, ...sig }),
+                body: JSON.stringify({ name, wallet_address: faucet, site_url: site.trim() || null, ...sig }),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || (tri('Could not register.', 'Não foi possível registrar.', 'No se pudo registrar.')));
             setFreshKey(data.api_key);
-            setName('');
+            setName(''); setSite('');
             load();
         } catch (err: any) {
             setError(err.message);
@@ -174,6 +175,16 @@ export const ConnectFaucet: React.FC = () => {
                                             required
                                             placeholder={tri('Your faucet name', 'Nome da sua torneira', 'Nombre de tu grifo')}
                                             className="flex-1 min-w-[200px] bg-brand-bg border border-brand-border rounded-xl px-4 py-3 text-sm text-white outline-none focus:border-brand-primary transition-colors"
+                                        />
+                                        <input
+                                            id="faucet-site"
+                                            type="url"
+                                            value={site}
+                                            onChange={e => setSite(e.target.value)}
+                                            placeholder={tri('Site (https://...): only faucets with a site are listed',
+                                                             'Site (https://...): só torneiras com site aparecem na lista',
+                                                             'Sitio (https://...): solo los grifos con sitio aparecen en la lista')}
+                                            className="flex-1 min-w-[200px] bg-brand-bg border border-brand-border rounded-xl px-4 py-3 text-sm text-white font-mono outline-none focus:border-brand-primary transition-colors"
                                         />
                                         <button type="submit" disabled={busy || !name.trim()}
                                             className="flex-none bg-brand-primary text-brand-bg font-black text-sm px-6 py-3 rounded-xl hover:bg-white transition-colors disabled:opacity-40">
