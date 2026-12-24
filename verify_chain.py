@@ -35,7 +35,7 @@ from eth_account import Account
 from eth_account.messages import encode_defunct
 from eth_hash.auto import keccak
 
-from reconcile import tables_match_leaves
+from reconcile import checkpoint_leaves, leaf_v2, tables_match_leaves
 
 GENESIS_SEED = "faucetchain-genesis-7777"
 failures = []
@@ -56,20 +56,42 @@ def hex_to_bytes32(h):
     return bytes.fromhex(h.zfill(64))
 
 
-def block_leaves(txs):
-    """Folhas de cada bloco. Claim entra pelo hash. A taxa do selador fica de
-    fora (deriva do claim). Todo outro movimento selado entra com origem,
-    destino e valor, a mesma folha de movement_leaf em api_server.py."""
+def block_leaves(txs, first_v2=None, checkpoint=None):
+    """Folhas de cada bloco. Até first_v2 (v1): claim entra pelo hash, a taxa
+    do selador fica de fora e todo outro movimento entra com origem, destino e
+    valor, a mesma folha de movement_leaf em api_server.py. De first_v2 em
+    diante (v2): toda linha entra como tipo|hash|de|para|unidades, a taxa
+    também, e o bloco first_v2 leva ainda CHECKPOINT|<raiz dos antigos>."""
     leaves = defaultdict(list)
+    if first_v2 and checkpoint:
+        leaves[first_v2].append(f"CHECKPOINT|{checkpoint}")
     for t in txs:
         h = t["block_height"]
-        if not h or t.get("tx_type") == "MINING_FEE":
+        if not h:
+            continue
+        if first_v2 and h >= first_v2:
+            leaves[h].append(leaf_v2(t.get("tx_type"), t["hash"], t["from_address"], t["to_address"], t["value"]))
+            continue
+        if t.get("tx_type") == "MINING_FEE":
             continue
         if t.get("tx_type") == "CLAIM":
             leaves[h].append(t["hash"])
         else:
             leaves[h].append(f"{t['hash']}|{t['from_address']}|{t['to_address']}|{float(t['value'])!r}")
     return leaves
+
+
+def export_checkpoint(data):
+    """Raiz do CHECKPOINT refeita do export, ou None se a folha v2 não foi ligada."""
+    first_v2 = data["meta"].get("leafV2From")
+    if not first_v2:
+        return None
+    return merkle_utf8(checkpoint_leaves(
+        [(cl["tx_hash"], cl["user_address"], cl["amount"], cl.get("block_height")) for cl in data["user_claims"]],
+        [(m["epoch_id"], m["wallet_address"], m["reward_amount"], m.get("tx_hash")) for m in data["mining_rewards"]],
+        [(s["epoch_id"], s["staker_address"], s["reward_amount"], s.get("tx_hash"))
+         for s in data.get("staking_rewards", [])],
+        first_v2))
 
 
 def merkle_utf8(items):
@@ -123,7 +145,9 @@ def main():
     chain_ok = all(blocks[i]["parent_hash"] == blocks[i - 1]["hash"] for i in range(1, len(blocks)))
     check("1b. parent_hash encadeado em toda a cadeia", chain_ok)
 
-    claims_by_block = block_leaves(txs)
+    first_v2 = meta.get("leafV2From")  # exports antigos não traziam: tudo v1
+    checkpoint = export_checkpoint(data)
+    claims_by_block = block_leaves(txs, first_v2, checkpoint)
 
     # ── 2+3. Hash e Merkle root de cada bloco ────────────────────────────
     bad_hash, bad_merkle = [], []
@@ -187,6 +211,13 @@ def main():
           f"{verified_roots} root(s) verificados" + (f" — inválidos: {bad_roots}" if bad_roots else ""))
 
     # ── 7. Conferência A: as tabelas contra as linhas seladas ────────────
+    # As recompensas antigas sem transação ficam presas pelo CHECKPOINT, se o
+    # bloco que o leva existe e a raiz dele confere.
+    frozen = bool(first_v2) and any(b["height"] == first_v2 and b.get("merkle_root") for b in blocks) \
+        and first_v2 not in bad_merkle
+    if frozen:
+        check("7. checkpoint das linhas antigas confere", True,
+              f"bloco {first_v2}, raiz {checkpoint[:18]}…")
     found = tables_match_leaves(
         [(cl["tx_hash"], cl["user_address"], cl["amount"]) for cl in claims],
         [(t["hash"], t["to_address"], t["value"]) for t in txs if t.get("tx_type") == "CLAIM"],
@@ -194,6 +225,7 @@ def main():
         [(m["wallet_address"], m["reward_amount"], m.get("tx_hash")) for m in mining],
         [(t["hash"], t["to_address"], t["value"]) for t in txs if t.get("tx_type") == "STAKE_YIELD"],
         [(s["staker_address"], s["reward_amount"], s.get("tx_hash")) for s in staking],
+        frozen=frozen,
     )
     if not found:
         check("7. conferência A: saldo e linhas seladas batem", True,

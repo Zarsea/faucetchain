@@ -569,6 +569,14 @@ def claims_merkle_root(tx_hashes: List[str]) -> str:
 # ponytail: teto fixo por bloco; o que sobra espera o bloco seguinte.
 MAX_MOVEMENTS_PER_BLOCK = 500
 
+# Primeira altura selada com a folha v2 (tipo|hash|de|para|unidades, com a
+# MINING_FEE dentro). Sem a variavel, tudo segue v1. Os blocos antigos nao sao
+# refeitos: o bloco desta altura leva a folha CHECKPOINT com a raiz dos creditos
+# antigos (reconcile.checkpoint_leaves). Escolha uma altura acima da ponta no
+# dia da migracao: um bloco ja selado em v1 nessa altura nao confere mais.
+# ponytail: o numero vem do operador; nada impede escolher uma altura ja selada.
+LEAF_V2_FROM = int(os.getenv("LEAF_V2_FROM_HEIGHT", "0")) or None
+
 
 def movement_leaf(tx_hash: str, from_addr: str, to_addr: str, value) -> str:
     """Folha de um movimento. So o hash nao prende o valor: trocar `value` no
@@ -3744,6 +3752,7 @@ async def export_chain():
             "tokensPerHour": TOKENS_PER_HOUR,
             "epochDuration": EPOCH_DURATION,
             "claimProofDifficultyBits": CLAIM_PROOF_DIFFICULTY_BITS,
+            "leafV2From": LEAF_V2_FROM,
             "exportedAt": int(datetime.now().timestamp()),
         },
         "blocks": rows("SELECT * FROM blocks ORDER BY height"),
@@ -4681,13 +4690,35 @@ async def mining_explore(req: ExploreRequest, request: Request,
             # Movimentos esperando bloco, os mais antigos primeiro. A altura 0 e
             # o genesis, que nao tem transacao propria, entao block_height = 0
             # so marca o que ainda nao foi selado.
-            c.execute("SELECT hash, from_address, to_address, value FROM transactions "
+            c.execute("SELECT hash, from_address, to_address, value, tx_type FROM transactions "
                       "WHERE block_height = 0 ORDER BY timestamp, hash LIMIT ?",
                       (MAX_MOVEMENTS_PER_BLOCK,))
             movements = c.fetchall()
-            merkle_root = claims_merkle_root(
-                [p['tx_hash'] for p in accepted]
-                + [movement_leaf(m[0], m[1], m[2], m[3]) for m in movements])
+            fee_hash = lambda p: "0x" + hashlib.sha256(f"{p['tx_hash']}_miner_{miner_addr}".encode()).hexdigest()
+            if LEAF_V2_FROM and new_block_height >= LEAF_V2_FROM:
+                import reconcile as books
+                zero = '0x0000000000000000000000000000000000000000'
+                leaves = [books.leaf_v2(m[4], m[0], m[1], m[2], m[3]) for m in movements]
+                for p in accepted:
+                    leaves.append(books.leaf_v2("CLAIM", p['tx_hash'], zero, p['user_address'], p['amount'] * 0.80))
+                    leaves.append(books.leaf_v2("MINING_FEE", fee_hash(p), zero, miner_addr, p['amount'] * 0.20))
+                if new_block_height == LEAF_V2_FROM:
+                    c.execute("SELECT tx_hash, user_address, amount, block_height FROM user_claims")
+                    old_claims = [tuple(r) for r in c.fetchall()]
+                    c.execute("SELECT epoch_id, wallet_address, reward_amount, tx_hash FROM mining_rewards")
+                    old_mining = [tuple(r) for r in c.fetchall()]
+                    try:
+                        c.execute("SELECT epoch_id, staker_address, reward_amount, tx_hash FROM staking_rewards")
+                        old_staking = [tuple(r) for r in c.fetchall()]
+                    except sqlite3.OperationalError:
+                        old_staking = []
+                    leaves.append("CHECKPOINT|" + claims_merkle_root(books.checkpoint_leaves(
+                        old_claims, old_mining, old_staking, LEAF_V2_FROM)))
+                merkle_root = claims_merkle_root(leaves)
+            else:
+                merkle_root = claims_merkle_root(
+                    [p['tx_hash'] for p in accepted]
+                    + [movement_leaf(m[0], m[1], m[2], m[3]) for m in movements])
 
             block_data = f"{new_block_height}{parent_hash}{miner_addr}{current_ts}{merkle_root}".encode()
             block_hash = "0x" + hashlib.sha256(block_data).hexdigest()
@@ -4730,7 +4761,7 @@ async def mining_explore(req: ExploreRequest, request: Request,
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (p['tx_hash'], new_block_height, '0x0000000000000000000000000000000000000000', p['user_address'], user_reward, 0, current_ts, 'CLAIM', p.get('source_platform', 'WEB3')))
 
-                miner_tx_hash = "0x" + hashlib.sha256(f"{p['tx_hash']}_miner_{miner_addr}".encode()).hexdigest()
+                miner_tx_hash = fee_hash(p)
                 c.execute('''
                     INSERT INTO mining_rewards (epoch_id, wallet_address, node_id, reward_amount, uptime_share, distributed_at, tx_hash)
                     VALUES (?, ?, ?, ?, 0.0, ?, ?)

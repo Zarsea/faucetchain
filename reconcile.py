@@ -249,8 +249,38 @@ def _units(v) -> int:
     return round(float(v) * 10**8)
 
 
+def leaf_v2(kind, tx_hash, from_addr, to_addr, value) -> str:
+    """Block leaf from the first v2 height on: kind|hash|from|to|units.
+
+    The v1 leaf took a claim by its hash alone and left the sealer fee out, so
+    a claim's amount could change with no root noticing. Here every row carries
+    its kind and its amount in units of 1e-8, and the fee is a leaf of its own.
+    An untyped row has an empty kind. api_server seals with this and
+    verify_chain recomputes with it.
+    """
+    return f"{kind or ''}|{tx_hash}|{from_addr}|{to_addr}|{_units(value)}"
+
+
+def checkpoint_leaves(user_claims, mining_rows, staking_rows, first_v2) -> list:
+    """What the CHECKPOINT leaf of block `first_v2` freezes.
+
+    The credits the balance reads that no v2 leaf will ever pin: claims credited
+    before that block (and those credited with no block at all), and the mining
+    and staking rewards written before those tables had tx_hash -- every row
+    since carries one. Freezing pins the value from here on; it does not prove
+    the value was right before.
+
+      user_claims  (tx_hash, address, amount, block_height)
+      mining_rows  (epoch_id, wallet, amount, tx_hash)
+      staking_rows (epoch_id, staker, amount, tx_hash)
+    """
+    return ([f"USER_CLAIM|{h}|{a}|{_units(v)}" for h, a, v, b in user_claims if not b or b < first_v2]
+            + [f"MINING_REWARD|{e}|{w}|{_units(v)}" for e, w, v, h in mining_rows if h is None]
+            + [f"STAKING_REWARD|{e}|{w}|{_units(v)}" for e, w, v, h in staking_rows if h is None])
+
+
 def tables_match_leaves(user_claims, claim_rows, fee_rows, mining_rows,
-                        yield_rows=(), staking_rows=()) -> list:
+                        yield_rows=(), staking_rows=(), frozen=False) -> list:
     """Check A: every amount the balance sums has an identical sealed row.
 
     The balance adds user_claims and mining_rewards; the block roots pin rows of
@@ -270,6 +300,10 @@ def tables_match_leaves(user_claims, claim_rows, fee_rows, mining_rows,
     units agree. Rows from before the column fall back to wallet and units.
     ponytail: the fallback can pair an old uptime row with an old fee of the
     same size; backfilling tx_hash on old rows would make every pair exact.
+
+    frozen: a CHECKPOINT leaf (checkpoint_leaves) was verified, so old rewards
+    with no transaction are pinned there and not reported. Old claims still
+    are: a claim with no CLAIM row is a question for a person, not noise.
     """
     def counted(rows, key):
         out = Counter()
@@ -308,7 +342,10 @@ def tables_match_leaves(user_claims, claim_rows, fee_rows, mining_rows,
         rows = counted([r for r in tx_rows if r[0] not in used], lambda r: (r[1], _units(r[2])))
         loose = Counter(loose)
         matched = rows & loose
-        return rows - matched, credits + (loose - matched)
+        # A verified checkpoint pins the old rows' values, so the old ones
+        # left over are no longer findings. A row with a hash still has to
+        # meet its transaction.
+        return rows - matched, credits + (Counter() if frozen else loose - matched)
 
     # Uptime rewards paid before _distribute_epoch wrote an UPTIME row, and
     # staking yield paid before STAKE_YIELD rows, land in the second finding
@@ -566,6 +603,27 @@ def _self_check() -> None:
     assert reconcile(_books((stake_yield, "INSERT INTO staking_rewards VALUES ('0xbb', 2.5, '0xy')"))) == []
     crossed = {f.check for f in reconcile(_books((stake_yield, "INSERT INTO mining_rewards VALUES ('0xbb', 2.5, NULL)")))}
     assert crossed == {"STAKE_YIELD outside the balance", "mining reward without a transaction"}, crossed
+
+    # The v2 leaf carries kind and units, so float noise does not move it and a
+    # changed amount does.
+    z = "0x" + "0" * 40
+    assert leaf_v2("CLAIM", "0x1", z, "0xaa", 5.5920000000000005) == f"CLAIM|0x1|{z}|0xaa|559200000"
+    assert leaf_v2(None, "0x2", "0xaa", "0xbb", 2.0) == "|0x2|0xaa|0xbb|200000000"
+    # The checkpoint freezes claims before the switch and old rewards (no
+    # tx_hash); what came later is pinned by its own leaf, not by this.
+    frozen_leaves = checkpoint_leaves(
+        [("0x1", "0xaa", 1000.0, 5), ("demo_x", "0xcc", 6.264, None), ("0x3", "0xaa", 1.0, 9)],
+        [(1, "0xbb", 339.0, None), (2, "0xbb", 1.398, "0xf")],
+        [(1, "0xdd", 2.5, None)], 9)
+    assert frozen_leaves == ["USER_CLAIM|0x1|0xaa|100000000000", "USER_CLAIM|demo_x|0xcc|626400000",
+                             "MINING_REWARD|1|0xbb|33900000000", "STAKING_REWARD|1|0xdd|250000000"], frozen_leaves
+    # frozen drops the old uptime row, not a reward pointing at no row, and
+    # not a claim with no CLAIM row.
+    found = {f.check for f in tables_match_leaves(
+        [("demo_x", "0xcc", 6.264)], [], [], [("0xbb", 339.0, None)], frozen=True)}
+    assert found == {"claim without its CLAIM row"}, found
+    found = {f.check for f in tables_match_leaves([], [], [], [("0xbb", 1.0, "0xnone")], frozen=True)}
+    assert found == {"mining reward without a transaction"}, found
 
     # A voided position is recorded on purpose and is not a claim on anything.
     voided = ("INSERT INTO staking_positions VALUES (4, 'ghost@x.io', 777777777, 1)",)
