@@ -569,6 +569,14 @@ def claims_merkle_root(tx_hashes: List[str]) -> str:
 # ponytail: teto fixo por bloco; o que sobra espera o bloco seguinte.
 MAX_MOVEMENTS_PER_BLOCK = 500
 
+# Primeira altura selada com a folha v2 (tipo|hash|de|para|unidades, com a
+# MINING_FEE dentro). Sem a variavel, tudo segue v1. Os blocos antigos nao sao
+# refeitos: o bloco desta altura leva a folha CHECKPOINT com a raiz dos creditos
+# antigos (reconcile.checkpoint_leaves). Escolha uma altura acima da ponta no
+# dia da migracao: um bloco ja selado em v1 nessa altura nao confere mais.
+# ponytail: o numero vem do operador; nada impede escolher uma altura ja selada.
+LEAF_V2_FROM = int(os.getenv("LEAF_V2_FROM_HEIGHT", "0")) or None
+
 
 def movement_leaf(tx_hash: str, from_addr: str, to_addr: str, value) -> str:
     """Folha de um movimento. So o hash nao prende o valor: trocar `value` no
@@ -2950,7 +2958,7 @@ async def get_user_balance(address: str):
         pass
 
     # Incoming transfers
-    # NOTA (fix B1 — dupla contagem): as txs com tx_type CLAIM/MINING_FEE são
+    # NOTA (fix B1 — dupla contagem): as txs com tx_type CLAIM/MINING_FEE/UPTIME/STAKE_YIELD são
     # apenas ESPELHOS on-chain dos mints já contabilizados em user_claims e
     # mining_rewards pelo /api/mining/explore. Excluí-las aqui evita contar
     # o mesmo valor duas vezes. Transfers, settlements, microclaims e staking
@@ -2960,7 +2968,7 @@ async def get_user_balance(address: str):
         c.execute('''
             SELECT SUM(value) FROM transactions
             WHERE to_address = ?
-              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE'))
+              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME','STAKE_YIELD'))
         ''', (addr_lower,))
         res_in = c.fetchone()[0]
         incoming_total = res_in if res_in else 0.0
@@ -2973,7 +2981,7 @@ async def get_user_balance(address: str):
         c.execute('''
             SELECT SUM(value) FROM transactions
             WHERE from_address = ?
-              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE'))
+              AND (tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME','STAKE_YIELD'))
         ''', (addr_lower,))
         res_out = c.fetchone()[0]
         outgoing_total = res_out if res_out else 0.0
@@ -3744,12 +3752,16 @@ async def export_chain():
             "tokensPerHour": TOKENS_PER_HOUR,
             "epochDuration": EPOCH_DURATION,
             "claimProofDifficultyBits": CLAIM_PROOF_DIFFICULTY_BITS,
+            "leafV2From": LEAF_V2_FROM,
             "exportedAt": int(datetime.now().timestamp()),
         },
         "blocks": rows("SELECT * FROM blocks ORDER BY height"),
         "transactions": rows("SELECT * FROM transactions ORDER BY timestamp"),
         "user_claims": rows("SELECT * FROM user_claims ORDER BY timestamp"),
-        "mining_rewards": rows("SELECT epoch_id, wallet_address, reward_amount, distributed_at FROM mining_rewards ORDER BY distributed_at"),
+        "mining_rewards": rows("SELECT epoch_id, wallet_address, reward_amount, distributed_at, tx_hash FROM mining_rewards ORDER BY distributed_at"),
+        # O rendimento do staking tambem e emissao (get_total_minted o soma). Fora
+        # do export, quem audita somava menos do que foi emitido.
+        "staking_rewards": rows("SELECT epoch_id, token_id, staker_address, reward_amount, distributed_at, tx_hash FROM staking_rewards ORDER BY distributed_at") if _table_exists(c, "staking_rewards") else [],
         "hourly_epochs": rows("SELECT * FROM hourly_epochs ORDER BY epoch_id") if _table_exists(c, "hourly_epochs") else [],
         "epoch_roots": rows("SELECT * FROM epoch_roots ORDER BY epoch_id") if _table_exists(c, "epoch_roots") else [],
     }
@@ -4678,13 +4690,35 @@ async def mining_explore(req: ExploreRequest, request: Request,
             # Movimentos esperando bloco, os mais antigos primeiro. A altura 0 e
             # o genesis, que nao tem transacao propria, entao block_height = 0
             # so marca o que ainda nao foi selado.
-            c.execute("SELECT hash, from_address, to_address, value FROM transactions "
+            c.execute("SELECT hash, from_address, to_address, value, tx_type FROM transactions "
                       "WHERE block_height = 0 ORDER BY timestamp, hash LIMIT ?",
                       (MAX_MOVEMENTS_PER_BLOCK,))
             movements = c.fetchall()
-            merkle_root = claims_merkle_root(
-                [p['tx_hash'] for p in accepted]
-                + [movement_leaf(m[0], m[1], m[2], m[3]) for m in movements])
+            fee_hash = lambda p: "0x" + hashlib.sha256(f"{p['tx_hash']}_miner_{miner_addr}".encode()).hexdigest()
+            if LEAF_V2_FROM and new_block_height >= LEAF_V2_FROM:
+                import reconcile as books
+                zero = '0x0000000000000000000000000000000000000000'
+                leaves = [books.leaf_v2(m[4], m[0], m[1], m[2], m[3]) for m in movements]
+                for p in accepted:
+                    leaves.append(books.leaf_v2("CLAIM", p['tx_hash'], zero, p['user_address'], p['amount'] * 0.80))
+                    leaves.append(books.leaf_v2("MINING_FEE", fee_hash(p), zero, miner_addr, p['amount'] * 0.20))
+                if new_block_height == LEAF_V2_FROM:
+                    c.execute("SELECT tx_hash, user_address, amount, block_height FROM user_claims")
+                    old_claims = [tuple(r) for r in c.fetchall()]
+                    c.execute("SELECT epoch_id, wallet_address, reward_amount, tx_hash FROM mining_rewards")
+                    old_mining = [tuple(r) for r in c.fetchall()]
+                    try:
+                        c.execute("SELECT epoch_id, staker_address, reward_amount, tx_hash FROM staking_rewards")
+                        old_staking = [tuple(r) for r in c.fetchall()]
+                    except sqlite3.OperationalError:
+                        old_staking = []
+                    leaves.append("CHECKPOINT|" + claims_merkle_root(books.checkpoint_leaves(
+                        old_claims, old_mining, old_staking, LEAF_V2_FROM)))
+                merkle_root = claims_merkle_root(leaves)
+            else:
+                merkle_root = claims_merkle_root(
+                    [p['tx_hash'] for p in accepted]
+                    + [movement_leaf(m[0], m[1], m[2], m[3]) for m in movements])
 
             block_data = f"{new_block_height}{parent_hash}{miner_addr}{current_ts}{merkle_root}".encode()
             block_hash = "0x" + hashlib.sha256(block_data).hexdigest()
@@ -4727,12 +4761,12 @@ async def mining_explore(req: ExploreRequest, request: Request,
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (p['tx_hash'], new_block_height, '0x0000000000000000000000000000000000000000', p['user_address'], user_reward, 0, current_ts, 'CLAIM', p.get('source_platform', 'WEB3')))
 
+                miner_tx_hash = fee_hash(p)
                 c.execute('''
-                    INSERT INTO mining_rewards (epoch_id, wallet_address, node_id, reward_amount, uptime_share, distributed_at)
-                    VALUES (?, ?, ?, ?, 0.0, ?)
-                ''', (epoch_id, miner_addr, node_id, miner_fee, current_ts))
+                    INSERT INTO mining_rewards (epoch_id, wallet_address, node_id, reward_amount, uptime_share, distributed_at, tx_hash)
+                    VALUES (?, ?, ?, ?, 0.0, ?, ?)
+                ''', (epoch_id, miner_addr, node_id, miner_fee, current_ts, miner_tx_hash))
 
-                miner_tx_hash = "0x" + hashlib.sha256(f"{p['tx_hash']}_miner_{miner_addr}".encode()).hexdigest()
                 c.execute('''
                     INSERT INTO transactions (hash, block_height, from_address, to_address, value, gas_price, timestamp, tx_type, source_platform)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -4885,7 +4919,8 @@ def init_staking_positions_table():
             staker_address TEXT NOT NULL,
             reward_amount REAL NOT NULL,
             weight_share REAL NOT NULL,
-            distributed_at INTEGER NOT NULL
+            distributed_at INTEGER NOT NULL,
+            tx_hash TEXT
         )
     ''')
     conn.commit()
@@ -4899,6 +4934,11 @@ def _migrar_staking():
         colunas = {r[1] for r in conn.execute("PRAGMA table_info(staking_positions)")}
         if colunas and "accrued_yield" not in colunas:
             conn.execute("ALTER TABLE staking_positions ADD COLUMN accrued_yield REAL DEFAULT 0")
+            conn.commit()
+        # O hash da linha STAKE_YIELD que sela cada rendimento.
+        colunas = {r[1] for r in conn.execute("PRAGMA table_info(staking_rewards)")}
+        if colunas and "tx_hash" not in colunas:
+            conn.execute("ALTER TABLE staking_rewards ADD COLUMN tx_hash TEXT")
             conn.commit()
     except sqlite3.OperationalError:
         pass
@@ -5028,7 +5068,8 @@ async def create_stake(req: StakeRequest, request: Request, x_session_token: Opt
         ).hex()
 
         # Typed so the wallet can say "stake" instead of "send". The balance
-        # filters only exclude CLAIM and MINING_FEE, so this still counts.
+        # filters only exclude the mint mirrors (CLAIM, MINING_FEE, UPTIME,
+        # STAKE_YIELD), so this still counts.
         c.execute('''
             INSERT INTO transactions
                 (hash, block_height, from_address, to_address, value, gas_price, timestamp, tx_type)
@@ -5759,6 +5800,14 @@ def init_mining_table():
             distributed_at INTEGER NOT NULL
         )
     ''')
+    # A linha de transactions que sela esta recompensa. Sem ela, a conferencia
+    # A so pareava a taxa do selador por carteira e valor, e uma recompensa de
+    # uptime do mesmo tamanho podia ocupar o lugar dela. Linhas antigas ficam
+    # NULL e seguem pareadas do jeito antigo.
+    try:
+        c.execute("ALTER TABLE mining_rewards ADD COLUMN tx_hash TEXT")
+    except sqlite3.OperationalError:
+        pass  # coluna ja existe
     conn.commit()
     conn.close()
 
@@ -6273,11 +6322,19 @@ async def _distribute_epoch():
         reward = math.floor(epoch_pool * share * 1e6) / 1e6
         total_paid += reward
 
-        # Record reward
+        # Record reward. A linha UPTIME espera o proximo bloco (block_height 0)
+        # e entra na raiz como movimento; no saldo ela e espelho, como a
+        # MINING_FEE: quem credita e mining_rewards.
+        uptime_tx_hash = "0x" + hashlib.sha256(
+            f"uptime_{epoch_id}_{node['node_id']}_{node['wallet_address']}".encode()).hexdigest()
         c.execute('''
-            INSERT INTO mining_rewards (epoch_id, wallet_address, node_id, reward_amount, uptime_share, distributed_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (epoch_id, node["wallet_address"], node["node_id"], reward, round(share * 100, 2), current_ts))
+            INSERT INTO mining_rewards (epoch_id, wallet_address, node_id, reward_amount, uptime_share, distributed_at, tx_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ''', (epoch_id, node["wallet_address"], node["node_id"], reward, round(share * 100, 2), current_ts, uptime_tx_hash))
+        c.execute('''
+            INSERT INTO transactions (hash, block_height, from_address, to_address, value, gas_price, timestamp, tx_type, source_platform)
+            VALUES (?, 0, '0x0000000000000000000000000000000000000000', ?, ?, 0, ?, 'UPTIME', 'WEB3')
+        ''', (uptime_tx_hash, node["wallet_address"], reward, current_ts))
 
         # Update miner stats
         c.execute('''
@@ -6363,11 +6420,20 @@ async def _distribute_staking_epoch():
         c.execute("UPDATE staking_positions SET accrued_yield = "
                   "COALESCE(accrued_yield, 0) + ? WHERE token_id = ?",
                   (premio, pos["token_id"]))
+        # A linha STAKE_YIELD espera o proximo bloco e prende o rendimento numa
+        # raiz. No saldo ela e espelho: o staker so recebe no UNSTAKE.
+        yield_tx_hash = "0x" + hashlib.sha256(
+            f"stake_yield_{epoch_id}_{pos['token_id']}_{pos['staker_address']}".encode()).hexdigest()
         c.execute(
             "INSERT INTO staking_rewards (epoch_id, token_id, staker_address, "
-            "reward_amount, weight_share, distributed_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "reward_amount, weight_share, distributed_at, tx_hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (epoch_id, pos["token_id"], pos["staker_address"], premio,
-             round(share * 100, 4), current_ts))
+             round(share * 100, 4), current_ts, yield_tx_hash))
+        c.execute(
+            "INSERT INTO transactions (hash, block_height, from_address, to_address, value, "
+            "gas_price, timestamp, tx_type, source_platform) "
+            "VALUES (?, 0, '0x0000000000000000000000000000000000000000', ?, ?, 0, ?, 'STAKE_YIELD', 'WEB3')",
+            (yield_tx_hash, pos["staker_address"], premio, current_ts))
 
     record_epoch_mint(c, epoch_id_hr, total_pago)
     conn.commit()

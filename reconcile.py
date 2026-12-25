@@ -31,6 +31,7 @@ import argparse
 import os
 import sqlite3
 import sys
+from collections import Counter
 
 MAX_SUPPLY = 99_000_000.0
 
@@ -59,12 +60,18 @@ def _scalar(c, sql, params=()):
 def total_minted(c) -> float:
     """Every $CLAIM that has ever come into existence.
 
-    The same definition as api_server.get_total_minted: mints happen only in
-    user_claims and mining_rewards. Transfers and staking move supply that
-    already exists.
+    The same definition as api_server.get_total_minted: user_claims,
+    mining_rewards and staking_rewards. Staking yield is minted, not moved --
+    the unstake pays principal plus a yield that existed nowhere before -- so
+    leaving it out made the cap check read less than was really issued.
     """
+    try:
+        staking = _scalar(c, "SELECT COALESCE(SUM(reward_amount), 0) FROM staking_rewards")
+    except sqlite3.OperationalError:
+        staking = 0.0  # database from before the staking pool
     return (_scalar(c, "SELECT COALESCE(SUM(amount), 0) FROM user_claims")
-            + _scalar(c, "SELECT COALESCE(SUM(reward_amount), 0) FROM mining_rewards"))
+            + _scalar(c, "SELECT COALESCE(SUM(reward_amount), 0) FROM mining_rewards")
+            + staking)
 
 
 def supply_within_cap(c):
@@ -102,7 +109,7 @@ def no_negative_balances(c):
     """A balance below zero means something was spent twice.
 
     Balance is summed exactly as get_user_balance does it, including the
-    exclusion of CLAIM and MINING_FEE rows from transactions — those mirror
+    exclusion of CLAIM, MINING_FEE, UPTIME and STAKE_YIELD rows from transactions — those mirror
     mints already counted, and counting them again doubles every claim.
     """
     try:
@@ -115,7 +122,7 @@ def no_negative_balances(c):
     except sqlite3.OperationalError:
         return None
 
-    mirrors = "(tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE'))"
+    mirrors = "(tx_type IS NULL OR tx_type NOT IN ('CLAIM','MINING_FEE','UPTIME','STAKE_YIELD'))"
     for addr in addresses:
         balance = (
             _scalar(c, "SELECT COALESCE(SUM(amount), 0) FROM user_claims WHERE user_address = ?", (addr,))
@@ -237,6 +244,165 @@ def escrow_is_actually_held(c):
     return None
 
 
+def _units(v) -> int:
+    """Amounts compared as integers of 1e-8: equal means equal, not 'within a cent'."""
+    return round(float(v) * 10**8)
+
+
+def leaf_v2(kind, tx_hash, from_addr, to_addr, value) -> str:
+    """Block leaf from the first v2 height on: kind|hash|from|to|units.
+
+    The v1 leaf took a claim by its hash alone and left the sealer fee out, so
+    a claim's amount could change with no root noticing. Here every row carries
+    its kind and its amount in units of 1e-8, and the fee is a leaf of its own.
+    An untyped row has an empty kind. api_server seals with this and
+    verify_chain recomputes with it.
+    """
+    return f"{kind or ''}|{tx_hash}|{from_addr}|{to_addr}|{_units(value)}"
+
+
+def checkpoint_leaves(user_claims, mining_rows, staking_rows, first_v2) -> list:
+    """What the CHECKPOINT leaf of block `first_v2` freezes.
+
+    The credits the balance reads that no v2 leaf will ever pin: claims credited
+    before that block (and those credited with no block at all), and the mining
+    and staking rewards written before those tables had tx_hash -- every row
+    since carries one. Freezing pins the value from here on; it does not prove
+    the value was right before.
+
+      user_claims  (tx_hash, address, amount, block_height)
+      mining_rows  (epoch_id, wallet, amount, tx_hash)
+      staking_rows (epoch_id, staker, amount, tx_hash)
+    """
+    return ([f"USER_CLAIM|{h}|{a}|{_units(v)}" for h, a, v, b in user_claims if not b or b < first_v2]
+            + [f"MINING_REWARD|{e}|{w}|{_units(v)}" for e, w, v, h in mining_rows if h is None]
+            + [f"STAKING_REWARD|{e}|{w}|{_units(v)}" for e, w, v, h in staking_rows if h is None])
+
+
+def tables_match_leaves(user_claims, claim_rows, fee_rows, mining_rows,
+                        yield_rows=(), staking_rows=(), frozen=False) -> list:
+    """Check A: every amount the balance sums has an identical sealed row.
+
+    The balance adds user_claims and mining_rewards; the block roots pin rows of
+    transactions. Nothing tied the two, so a credit could exist with no row in
+    any block, and a sealed row could disagree with the credit that is paid.
+    Pure on purpose: reconcile feeds it from the database and verify_chain from
+    the public export, so the rule cannot drift between them.
+
+      user_claims  (tx_hash, address, amount)   claim_rows  (hash, to, value) of CLAIM
+      fee_rows     (hash, to, value) of MINING_FEE and UPTIME
+      mining_rows  (wallet, amount, tx_hash) -- tx_hash None on rows written
+                   before mining_rewards had the column
+      yield_rows   (hash, to, value) of STAKE_YIELD
+      staking_rows (staker, amount, tx_hash) of staking_rewards, same rule
+
+    A reward with a tx_hash pairs with that fee only, and only if wallet and
+    units agree. Rows from before the column fall back to wallet and units.
+    ponytail: the fallback can pair an old uptime row with an old fee of the
+    same size; backfilling tx_hash on old rows would make every pair exact.
+
+    frozen: a CHECKPOINT leaf (checkpoint_leaves) was verified, so old rewards
+    with no transaction are pinned there and not reported. Old claims still
+    are: a claim with no CLAIM row is a question for a person, not noise.
+    """
+    def counted(rows, key):
+        out = Counter()
+        for r in rows:
+            out[key(r)] += 1
+        return out
+
+    def summary(check, keys, total, what):
+        sample = ", ".join(list(dict.fromkeys(str(k[0])[:14] for k in keys))[:3])
+        return Finding(check, f"{sum(keys.values()):,} {what} adding up to "
+                              f"{total / 10**8:,.8f}" + (f" (e.g. {sample})" if sample else ""))
+
+    findings = []
+    credits = counted(user_claims, lambda r: (r[0], r[1], _units(r[2])))
+    sealed = counted(claim_rows, lambda r: (r[0], r[1], _units(r[2])))
+    for check, extra, what in (
+        ("claim without its CLAIM row", credits - sealed, "user_claims rows with no CLAIM transaction"),
+        ("CLAIM row outside the balance", sealed - credits, "CLAIM transactions with no user_claims row"),
+    ):
+        if extra:
+            findings.append(summary(check, extra, sum(k[2] * n for k, n in extra.items()), what))
+
+    def pair(tx_rows, credit_rows):
+        by_hash = {r[0]: (r[1], _units(r[2])) for r in tx_rows}
+        used, loose = set(), []
+        credits = Counter()
+        for r in credit_rows:
+            key = (r[0], _units(r[1]))
+            h = r[2] if len(r) > 2 else None
+            if h is None:
+                loose.append(key)
+            elif by_hash.get(h) == key and h not in used:
+                used.add(h)
+            else:
+                credits[key] += 1  # points at no row, or at a row that says otherwise
+        rows = counted([r for r in tx_rows if r[0] not in used], lambda r: (r[1], _units(r[2])))
+        loose = Counter(loose)
+        matched = rows & loose
+        # A verified checkpoint pins the old rows' values, so the old ones
+        # left over are no longer findings. A row with a hash still has to
+        # meet its transaction.
+        return rows - matched, credits + (Counter() if frozen else loose - matched)
+
+    # Uptime rewards paid before _distribute_epoch wrote an UPTIME row, and
+    # staking yield paid before STAKE_YIELD rows, land in the second finding
+    # of their pair: nothing of them is in any block.
+    for tx_rows, credit_rows, row_check, row_what, credit_check, credit_what in (
+        (fee_rows, mining_rows,
+         "MINING_FEE or UPTIME outside the balance", "MINING_FEE/UPTIME transactions with no mining_rewards row",
+         "mining reward without a transaction", "mining_rewards rows with no MINING_FEE or UPTIME"),
+        (yield_rows, staking_rows,
+         "STAKE_YIELD outside the balance", "STAKE_YIELD transactions with no staking_rewards row",
+         "staking reward without a transaction", "staking_rewards rows with no STAKE_YIELD"),
+    ):
+        rows, credits = pair(tx_rows, credit_rows)
+        for check, extra, what in ((row_check, rows, row_what), (credit_check, credits, credit_what)):
+            if extra:
+                findings.append(summary(check, extra, sum(k[1] * n for k, n in extra.items()), what))
+    return findings
+
+
+def tables_match_sealed_rows(c):
+    """Check A against the live database."""
+    try:
+        uc = list(c.execute("SELECT tx_hash, user_address, amount FROM user_claims"))
+        cl = list(c.execute("SELECT hash, to_address, value FROM transactions WHERE tx_type = 'CLAIM'"))
+        fee = list(c.execute("SELECT hash, to_address, value FROM transactions WHERE tx_type IN ('MINING_FEE', 'UPTIME')"))
+        try:
+            mr = list(c.execute("SELECT wallet_address, reward_amount, tx_hash FROM mining_rewards"))
+        except sqlite3.OperationalError:
+            # a database the new server never opened has no tx_hash column yet
+            mr = [(w, a, None) for w, a in c.execute("SELECT wallet_address, reward_amount FROM mining_rewards")]
+    except sqlite3.OperationalError:
+        return None
+    yl = list(c.execute("SELECT hash, to_address, value FROM transactions WHERE tx_type = 'STAKE_YIELD'"))
+    try:
+        sr = list(c.execute("SELECT staker_address, reward_amount, tx_hash FROM staking_rewards"))
+    except sqlite3.OperationalError:
+        try:  # staking_rewards from before the tx_hash column
+            sr = [(w, a, None) for w, a in c.execute("SELECT staker_address, reward_amount FROM staking_rewards")]
+        except sqlite3.OperationalError:
+            sr = []  # no staking pool on this installation
+    return tables_match_leaves(uc, cl, fee, mr, yl, sr, frozen=_checkpoint_sealed(c)) or None
+
+
+def _checkpoint_sealed(c) -> bool:
+    """The block at LEAF_V2_FROM_HEIGHT exists, so it carries the CHECKPOINT
+    leaf. ponytail: trusts that block's root; verify_chain is what recomputes
+    the checkpoint from the export."""
+    h = int(os.getenv("LEAF_V2_FROM_HEIGHT", "0"))
+    if not h:
+        return False
+    try:
+        return c.execute("SELECT 1 FROM blocks WHERE height = ? AND merkle_root IS NOT NULL",
+                         (h,)).fetchone() is not None
+    except sqlite3.OperationalError:
+        return False
+
+
 CHECKS = (
     supply_within_cap,
     stake_within_supply,
@@ -244,6 +410,7 @@ CHECKS = (
     no_claim_counted_twice,
     treasury_share_is_accounted_for,
     escrow_is_actually_held,
+    tables_match_sealed_rows,
 )
 
 
@@ -268,7 +435,8 @@ def reconcile(conn) -> list:
 
 SCHEMA = (
     "CREATE TABLE user_claims (user_address TEXT, amount REAL, tx_hash TEXT)",
-    "CREATE TABLE mining_rewards (wallet_address TEXT, reward_amount REAL)",
+    "CREATE TABLE mining_rewards (wallet_address TEXT, reward_amount REAL, tx_hash TEXT)",
+    "CREATE TABLE staking_rewards (staker_address TEXT, reward_amount REAL, tx_hash TEXT)",
     "CREATE TABLE transactions (hash TEXT, from_address TEXT, to_address TEXT, "
     "value REAL, tx_type TEXT)",
     "CREATE TABLE staking_positions (token_id INTEGER, staker_address TEXT, "
@@ -288,6 +456,9 @@ def _books(rows=()):
     for statement in SCHEMA:
         conn.execute(statement)
     conn.execute("INSERT INTO user_claims VALUES ('0xaa', 1000.0, '0x1')")
+    # The sealed row every credit has: without it check A rightly calls the
+    # ledger broken, and every other case would be read against a dirty base.
+    conn.execute("INSERT INTO transactions VALUES ('0x1', '0x0000000000000000000000000000000000000000', '0xaa', 1000.0, 'CLAIM')")
     for sql in rows:
         conn.execute(sql)
     return conn
@@ -334,7 +505,7 @@ def _self_check() -> None:
     # real ones, scaled down: the numbers are this project's own history.
     cases = {
         "supply above the cap": (
-            f"INSERT INTO mining_rewards VALUES ('0xbb', {MAX_SUPPLY * 2})",),
+            f"INSERT INTO mining_rewards VALUES ('0xbb', {MAX_SUPPLY * 2}, NULL)",),
         "more staked than exists": (
             "INSERT INTO staking_positions VALUES (4, 'ghost@x.io', 777777777, 0)",),
         "negative balance": (
@@ -349,6 +520,22 @@ def _self_check() -> None:
         # saque teria pago com $CLAIM que nunca existiu.
         "escrow not held": (
             "INSERT INTO faucet_reserves VALUES ('0xfaucet', 1000.0)",),
+        # Check A. The first is what the production export holds: demo_ credits
+        # in user_claims that no block ever saw, three of them paying 18.28.
+        "claim without its CLAIM row": (
+            "INSERT INTO user_claims VALUES ('0xcc', 6.264, 'demo_0fyj90e')",),
+        "CLAIM row outside the balance": (
+            "INSERT INTO transactions VALUES ('0x9', '0x0000000000000000000000000000000000000000', '0xcc', 5.0, 'CLAIM')",),
+        "MINING_FEE or UPTIME outside the balance": (
+            "INSERT INTO transactions VALUES ('0xf', '0x0000000000000000000000000000000000000000', '0xbb', 1.398, 'MINING_FEE')",),
+        # The uptime reward: mining_rewards with no transaction behind it.
+        "mining reward without a transaction": (
+            "INSERT INTO mining_rewards VALUES ('0xbb', 339.0, NULL)",),
+        "STAKE_YIELD outside the balance": (
+            "INSERT INTO transactions VALUES ('0xy', '0x0000000000000000000000000000000000000000', '0xbb', 2.5, 'STAKE_YIELD')",),
+        # Staking yield written only to staking_rewards, as before STAKE_YIELD.
+        "staking reward without a transaction": (
+            "INSERT INTO staking_rewards VALUES ('0xbb', 2.5, NULL)",),
     }
     for expected, rows in cases.items():
         found = [f.check for f in reconcile(_books(rows))]
@@ -373,7 +560,8 @@ def _self_check() -> None:
     # Uma caucao de verdade fecha: o valor saiu da carteira numa transferencia,
     # e a coluna so repete o que a transferencia diz.
     com_lastro = (
-        "INSERT INTO mining_rewards VALUES ('0xfaucet', 1000.0)",
+        "INSERT INTO user_claims VALUES ('0xfaucet', 1000.0, '0x2')",
+        "INSERT INTO transactions VALUES ('0x2', '0x0000000000000000000000000000000000000000', '0xfaucet', 1000.0, 'CLAIM')",
         "INSERT INTO faucet_reserves VALUES ('0xfaucet', 1000.0)",
         "INSERT INTO transactions VALUES ('0xlock', '0xfaucet', "
         "'0xfaucetchaintreasury00000000000000000000', 1000.0, 'RESERVE_LOCK')",
@@ -383,7 +571,8 @@ def _self_check() -> None:
     # E a caucao gasta num saque tambem fecha: a tesouraria pagou 400, a coluna
     # desceu para 600, e as duas metades continuam batendo.
     gasta = (
-        "INSERT INTO mining_rewards VALUES ('0xfaucet', 1000.0)",
+        "INSERT INTO user_claims VALUES ('0xfaucet', 1000.0, '0x2')",
+        "INSERT INTO transactions VALUES ('0x2', '0x0000000000000000000000000000000000000000', '0xfaucet', 1000.0, 'CLAIM')",
         "INSERT INTO faucet_reserves VALUES ('0xfaucet', 600.0)",
         "INSERT INTO transactions VALUES ('0xlock', '0xfaucet', "
         "'0xfaucetchaintreasury00000000000000000000', 1000.0, 'RESERVE_LOCK')",
@@ -393,6 +582,72 @@ def _self_check() -> None:
     )
     assert reconcile(_books(gasta)) == [], (
         "um saque pago da caucao foi lido como caucao sumindo")
+
+    # A claim edited in user_claims after sealing no longer matches its row:
+    # both halves are reported, so the edit cannot hide on either side.
+    edited = reconcile(_books(("UPDATE user_claims SET amount = 1100.0 WHERE tx_hash = '0x1'",)))
+    assert {f.check for f in edited} >= {"claim without its CLAIM row", "CLAIM row outside the balance"}, (
+        [str(f) for f in edited])
+
+    # A sealer fee with its mining_rewards row closes, and float noise in the
+    # stored amount (1.3980000000000001) is not a difference.
+    fee = ("INSERT INTO transactions VALUES ('0xf', '0x0000000000000000000000000000000000000000', '0xbb', 1.3980000000000001, 'MINING_FEE')",
+           "INSERT INTO mining_rewards VALUES ('0xbb', 1.398, NULL)")
+    assert reconcile(_books(fee)) == [], "a paired sealer fee was flagged"
+
+    # With tx_hash the pair is the hash, not a lookalike. A reward that names
+    # its fee closes; one that names a fee saying another amount, or a fee that
+    # does not exist, is reported even while a fee of the same size sits there
+    # unclaimed -- the case wallet-and-units pairing let through.
+    fee_row = "INSERT INTO transactions VALUES ('0xf', '0x0000000000000000000000000000000000000000', '0xbb', 1.398, 'MINING_FEE')"
+    assert reconcile(_books((fee_row, "INSERT INTO mining_rewards VALUES ('0xbb', 1.398, '0xf')"))) == []
+    for wrong in ("INSERT INTO mining_rewards VALUES ('0xbb', 5.0, '0xf')",
+                  "INSERT INTO mining_rewards VALUES ('0xbb', 1.398, '0xg')"):
+        found = {f.check for f in reconcile(_books((fee_row, wrong)))}
+        assert found == {"MINING_FEE or UPTIME outside the balance", "mining reward without a transaction"}, (wrong, found)
+
+    # An uptime reward with its UPTIME row closes, like a sealer fee.
+    uptime = ("INSERT INTO transactions VALUES ('0xu', '0x0000000000000000000000000000000000000000', '0xbb', 339.0, 'UPTIME')",
+              "INSERT INTO mining_rewards VALUES ('0xbb', 339.0, '0xu')")
+    assert reconcile(_books(uptime)) == [], "a paired uptime reward was flagged"
+
+    # Staking yield with its STAKE_YIELD row closes. A yield row and an uptime
+    # reward of the same size are different things and do not pair.
+    stake_yield = "INSERT INTO transactions VALUES ('0xy', '0x0000000000000000000000000000000000000000', '0xbb', 2.5, 'STAKE_YIELD')"
+    assert reconcile(_books((stake_yield, "INSERT INTO staking_rewards VALUES ('0xbb', 2.5, '0xy')"))) == []
+    crossed = {f.check for f in reconcile(_books((stake_yield, "INSERT INTO mining_rewards VALUES ('0xbb', 2.5, NULL)")))}
+    assert crossed == {"STAKE_YIELD outside the balance", "mining reward without a transaction"}, crossed
+
+    # The v2 leaf carries kind and units, so float noise does not move it and a
+    # changed amount does.
+    z = "0x" + "0" * 40
+    assert leaf_v2("CLAIM", "0x1", z, "0xaa", 5.5920000000000005) == f"CLAIM|0x1|{z}|0xaa|559200000"
+    assert leaf_v2(None, "0x2", "0xaa", "0xbb", 2.0) == "|0x2|0xaa|0xbb|200000000"
+    # The checkpoint freezes claims before the switch and old rewards (no
+    # tx_hash); what came later is pinned by its own leaf, not by this.
+    frozen_leaves = checkpoint_leaves(
+        [("0x1", "0xaa", 1000.0, 5), ("demo_x", "0xcc", 6.264, None), ("0x3", "0xaa", 1.0, 9)],
+        [(1, "0xbb", 339.0, None), (2, "0xbb", 1.398, "0xf")],
+        [(1, "0xdd", 2.5, None)], 9)
+    assert frozen_leaves == ["USER_CLAIM|0x1|0xaa|100000000000", "USER_CLAIM|demo_x|0xcc|626400000",
+                             "MINING_REWARD|1|0xbb|33900000000", "STAKING_REWARD|1|0xdd|250000000"], frozen_leaves
+    # frozen drops the old uptime row, not a reward pointing at no row, and
+    # not a claim with no CLAIM row.
+    found = {f.check for f in tables_match_leaves(
+        [("demo_x", "0xcc", 6.264)], [], [], [("0xbb", 339.0, None)], frozen=True)}
+    assert found == {"claim without its CLAIM row"}, found
+    found = {f.check for f in tables_match_leaves([], [], [], [("0xbb", 1.0, "0xnone")], frozen=True)}
+    assert found == {"mining reward without a transaction"}, found
+    # Against the database: the old uptime row stops counting once the block at
+    # LEAF_V2_FROM_HEIGHT is sealed, and not before.
+    old_uptime = ("INSERT INTO mining_rewards VALUES ('0xbb', 339.0, NULL)",
+                  "CREATE TABLE blocks (height INTEGER, merkle_root TEXT)")
+    os.environ["LEAF_V2_FROM_HEIGHT"] = "7"
+    try:
+        assert {f.check for f in reconcile(_books(old_uptime))} == {"mining reward without a transaction"}
+        assert reconcile(_books(old_uptime + ("INSERT INTO blocks VALUES (7, '0xroot')",))) == []
+    finally:
+        del os.environ["LEAF_V2_FROM_HEIGHT"]
 
     # A voided position is recorded on purpose and is not a claim on anything.
     voided = ("INSERT INTO staking_positions VALUES (4, 'ghost@x.io', 777777777, 1)",)

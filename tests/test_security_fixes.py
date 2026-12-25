@@ -163,9 +163,23 @@ def test_uptime_rewards_count_in_hourly_quota(client):
     conn.commit()
     conn.close()
 
+    wallet = "0x" + "ab" * 20
+    before = asyncio.run(srv.get_user_balance(wallet))["total_claim"]
     first = asyncio.run(srv._distribute_epoch())
     assert first["status"] == "distributed", first
     assert first["total_distributed"] <= 10 + 1e-9, first
+
+    # The reward now has an UPTIME row waiting for a block. The balance counts
+    # it once: mining_rewards credits it, the row is a mirror.
+    after = asyncio.run(srv.get_user_balance(wallet))["total_claim"]
+    assert abs((after - before) - first["total_distributed"]) < 1e-9, (before, after, first)
+    conn = db()
+    row = conn.execute(
+        "SELECT t.block_height, t.value FROM mining_rewards m JOIN transactions t "
+        "ON t.hash = m.tx_hash AND t.tx_type = 'UPTIME' AND t.to_address = m.wallet_address "
+        "WHERE m.node_id = 'node-test'").fetchone()
+    conn.close()
+    assert row is not None and row[0] == 0 and abs(row[1] - first["total_distributed"]) < 1e-9, row
 
     conn = db()
     _, mined, depleted = srv.get_hourly_epoch_state(conn.cursor(), now)
@@ -381,6 +395,17 @@ def test_claims_sealed_together_keep_the_times_they_were_made(client):
     intervals = [sealed[i+1] - sealed[i] for i in range(len(sealed) - 1)]
     assert min(intervals) >= 3600, intervals
 
+    # Each sealer reward names the MINING_FEE row that seals it, so check A
+    # pairs them by hash and not by a lookalike of the same size.
+    conn = db()
+    pairs = conn.execute(
+        "SELECT m.tx_hash, t.hash FROM mining_rewards m LEFT JOIN transactions t "
+        "ON t.hash = m.tx_hash AND t.tx_type = 'MINING_FEE' AND t.to_address = m.wallet_address "
+        "WHERE m.node_id = 'fcn-selagem'").fetchall()
+    conn.close()
+    # The block also takes claims earlier tests left pending, so not just three.
+    assert len(pairs) >= 3 and all(a and a == b for a, b in pairs), [tuple(p) for p in pairs]
+
 
 def test_a_withdrawal_and_a_transfer_are_sealed_into_the_next_block(client):
     """Saque de torneira e transferencia ficavam com block_height = 0 para
@@ -427,6 +452,62 @@ def test_a_withdrawal_and_a_transfer_are_sealed_into_the_next_block(client):
         if t["hash"] == "0xsaquemov":
             t["value"] = 125.0
     assert verify_chain.merkle_utf8(verify_chain.block_leaves(txs)[altura]) != raiz
+
+
+def test_the_first_v2_block_pins_the_old_credits_and_the_fee(client):
+    """From LEAF_V2_FROM on, the leaf carries kind and units and the sealer fee
+    is in it; the first v2 block also seals CHECKPOINT, the root of the credits
+    no v2 leaf will ever pin. The auditor rebuilds both from the export, and a
+    changed old reward or a changed fee no longer rebuilds the root."""
+    import verify_chain
+    user = custodial_account(client)
+    conn = db()
+    tip = conn.execute("SELECT MAX(height) FROM blocks").fetchone()[0]
+    conn.execute("UPDATE hourly_epochs SET tokens_mined = 0, is_depleted = 0")
+    # an uptime reward from before mining_rewards had tx_hash
+    conn.execute("INSERT INTO mining_rewards (epoch_id, wallet_address, node_id, reward_amount, "
+                 "uptime_share, distributed_at) VALUES (999, ?, 'velho', 339.0, 100, 1)", (user,))
+    conn.execute("INSERT INTO pending_claims (user_address, amount, timestamp, tx_hash, "
+                 "block_height, status, source_platform) VALUES (?, 1.0, ?, '0xclaimv2', 0, 'pending', 'TESTE')",
+                 (user, int(time.time()) - 3600))
+    conn.commit(); conn.close()
+
+    srv.LEAF_V2_FROM = tip + 1
+    try:
+        reg = client.post("/api/mining/register", json={
+            "node_id": "fcn-folha-v2", "wallet_address": user, "node_name": "v2", "version": "1.0.0"})
+        assert reg.status_code == 200, reg.text
+        r = client.post("/api/mining/explore", json={"miner_address": user, "node_id": "fcn-folha-v2"},
+                        headers={"X-Node-Token": reg.json()["node_token"]})
+        assert r.status_code == 200 and r.json()["explored"], r.text
+        assert r.json()["block_height"] == tip + 1, (r.json(), tip)
+        data = client.get("/api/chain/export").json()
+    finally:
+        srv.LEAF_V2_FROM = None
+
+    first = data["meta"]["leafV2From"]
+    assert first == tip + 1, data["meta"]
+    root = next(b["merkle_root"] for b in data["blocks"] if b["height"] == first)
+
+    def rebuilt():
+        cp = verify_chain.export_checkpoint(data)
+        return verify_chain.merkle_utf8(verify_chain.block_leaves(data["transactions"], first, cp)[first])
+
+    assert rebuilt() == root
+    kinds = {t["tx_type"] for t in data["transactions"] if t["block_height"] == first}
+    assert {"CLAIM", "MINING_FEE"} <= kinds, kinds
+    for t in data["transactions"]:
+        if t["block_height"] == first and t["tx_type"] == "MINING_FEE":
+            t["value"] += 0.01
+    assert rebuilt() != root, "a changed sealer fee kept the v2 root"
+    for t in data["transactions"]:
+        if t["block_height"] == first and t["tx_type"] == "MINING_FEE":
+            t["value"] -= 0.01
+    assert rebuilt() == root
+    for m in data["mining_rewards"]:
+        if m["epoch_id"] == 999:
+            m["reward_amount"] = 340.0
+    assert rebuilt() != root, "a changed old reward kept the checkpoint"
 
 
 def test_a_withdrawal_gets_a_block_even_with_no_claim_waiting(client):
