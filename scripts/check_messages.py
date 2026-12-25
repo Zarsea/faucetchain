@@ -69,6 +69,14 @@ CASES = {
         settlement.faucet_register_message(FAUCET, "7777", TS_FIXED),
         f"faucetRegisterMessage({FAUCET!r}, {TS_FIXED})",
     ),
+    "faucetSite": (
+        settlement.faucet_site_message(FAUCET, "https://faucethunter.net", "7777", TS_FIXED),
+        f"faucetSiteMessage({FAUCET!r}, 'https://faucethunter.net', {TS_FIXED})",
+    ),
+    "faucetSiteNone": (
+        settlement.faucet_site_message(FAUCET, None, "7777", TS_FIXED),
+        f"faucetSiteMessage({FAUCET!r}, null, {TS_FIXED})",
+    ),
     "apiKeyRotate": (
         settlement.api_key_rotate_message(FAUCET, "7777", TS_FIXED),
         f"apiKeyRotateMessage({FAUCET!r}, {TS_FIXED})",

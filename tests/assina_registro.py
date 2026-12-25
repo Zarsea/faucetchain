@@ -25,10 +25,12 @@ def carteira(semente: str) -> str:
     return conta.address.lower()
 
 
-def assinatura(wallet: str) -> dict:
+def assinatura(wallet: str, mensagem=None, por=None) -> dict:
+    """Signs `mensagem(ts)` (the registration by default) with `por`'s key, or wallet's."""
     wallet = wallet.lower()
     ts = int(time.time()) - next(_RECUO) % 60
-    texto = settlement.faucet_register_message(wallet, "7777", ts)
+    texto = (mensagem or (lambda t: settlement.faucet_register_message(wallet, "7777", t)))(ts)
+    wallet = (por or wallet).lower()
     sig = _CONTAS[wallet].sign_message(encode_defunct(text=texto)).signature.hex()
     return {"signature": sig if sig.startswith("0x") else "0x" + sig, "sig_timestamp": ts}
 

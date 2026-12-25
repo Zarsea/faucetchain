@@ -486,6 +486,28 @@ Put it on your server then. If you lose it, rotate.
 
 A request to the old route returns 404.
 
+### Set or change your site
+
+The FaucetHub list shows only faucets with a site. A faucet registered without
+one adds it later, signed by the same wallet:
+
+```
+POST /api/faucethub/site
+Content-Type: application/json
+```
+
+```json
+{
+    "wallet_address": "0x84da...",
+    "site_url": "https://yourfaucet.example",
+    "signature": "0x...",
+    "sig_timestamp": 1717372800
+}
+```
+
+The signed message names the site, so the signature cannot be reused to point
+your faucet somewhere else. Send `"site_url": null` to take the faucet off the list.
+
 ### Rotate the key
 
 If the key leaked, or you rotate on a schedule:

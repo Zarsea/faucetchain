@@ -133,6 +133,15 @@ export const faucetRegisterMessage = (faucet: string, ts: number): string =>
         ts
     );
 
+export const faucetSiteMessage = (faucet: string, siteUrl: string | null, ts: number): string =>
+    actionMessage(
+        "set your faucet's site",
+        'Signing sets the address the FaucetHub list links to for this faucet. ' +
+        'An empty site takes the faucet off that list.',
+        [['Faucet', faucet], ['Site', siteUrl || '(none)']],
+        ts
+    );
+
 export const apiKeyRotateMessage = (faucet: string, ts: number): string =>
     actionMessage(
         'replace your API key',

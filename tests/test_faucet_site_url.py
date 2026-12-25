@@ -16,9 +16,10 @@ TMP = tempfile.mkdtemp(prefix="faucetchain-url-")
 os.chdir(TMP)  # api_server abre 'blockchain.db' relativo ao cwd
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-from assina_registro import carteira, registrar  # noqa: E402
+from assina_registro import assinatura, carteira, registrar  # noqa: E402
 
 os.environ.setdefault("PASSWORD_SALT", "test-salt")
+os.environ.setdefault("REGISTER_HOURLY_PER_IP", "500")  # cada teste cadastra uma torneira
 
 import indexer_service  # noqa: E402
 
@@ -84,6 +85,57 @@ def test_url_em_branco_vira_none_e_nao_string_vazia(client):
     linha = [f for f in client.get("/api/faucethub/faucets").json()
              if f["wallet_address"] == torneira][0]
     assert linha["site_url"] is None, linha
+
+
+def _site_de(client, torneira):
+    return [f for f in client.get("/api/faucethub/faucets").json()
+            if f["wallet_address"] == torneira][0]["site_url"]
+
+
+def _por_site(client, torneira, site, por=None):
+    msg = lambda ts: srv.settlement.faucet_site_message(torneira, site, "7777", ts)
+    return client.post("/api/faucethub/site",
+                       json={"wallet_address": torneira, "site_url": site,
+                             **assinatura(torneira, msg, por)})
+
+
+def test_torneira_sem_url_inclui_a_dela_depois(client):
+    _, torneira, _ = _torneira(client, site_url=None)
+    r = _por_site(client, torneira, SITE)
+    assert r.status_code == 200, r.text
+    assert _site_de(client, torneira) == SITE
+
+
+def test_site_vazio_tira_a_torneira_da_lista(client):
+    _, torneira, _ = _torneira(client)
+    assert _por_site(client, torneira, None).status_code == 200
+    assert _site_de(client, torneira) is None
+
+
+def test_site_sem_assinatura_ou_de_outra_carteira_e_recusado(client):
+    _, torneira, _ = _torneira(client, site_url=None)
+    r = client.post("/api/faucethub/site", json={"wallet_address": torneira, "site_url": SITE})
+    assert r.status_code == 401, r.text
+    intruso = carteira("site-url-intruso")
+    assert _por_site(client, torneira, SITE, por=intruso).status_code == 401
+    assert _site_de(client, torneira) is None
+
+
+def test_assinatura_de_um_site_nao_vale_para_outro(client):
+    _, torneira, _ = _torneira(client, site_url=None)
+    msg = lambda ts: srv.settlement.faucet_site_message(torneira, SITE, "7777", ts)
+    r = client.post("/api/faucethub/site",
+                    json={"wallet_address": torneira, "site_url": "https://golpe.example",
+                          **assinatura(torneira, msg)})
+    assert r.status_code == 401, r.text
+    assert _site_de(client, torneira) is None
+
+
+def test_site_invalido_e_torneira_inexistente(client):
+    _, torneira, _ = _torneira(client, site_url=None)
+    assert _por_site(client, torneira, "javascript:alert(1)").status_code == 422
+    fantasma = carteira("site-url-fantasma")
+    assert _por_site(client, fantasma, SITE).status_code == 404
 
 
 def test_saldo_abaixo_do_minimo_diz_quanto_falta_e_para_onde_ir(client):

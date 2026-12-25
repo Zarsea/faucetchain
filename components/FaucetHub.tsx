@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { API_BASE_URL } from '../apiConfig';
 import { useAuth, sessionHeaders } from './AuthContext';
-import { signAction } from '../utils/actionSignature';import { withdrawMessage, depositMessage, apiKeyRotateMessage, reserveDeclareMessage, faucetRegisterMessage } from '../utils/actionMessage';
+import { signAction } from '../utils/actionSignature';import { withdrawMessage, depositMessage, apiKeyRotateMessage, reserveDeclareMessage, faucetRegisterMessage, faucetSiteMessage } from '../utils/actionMessage';
 import { dataHoraLocal, dataLocal, numeroLocal, useLanguage } from './LanguageContext';
 import {
     ArrowPathIcon, BoltIcon, ChartBarIcon, CheckCircleIcon, CodeBracketIcon, FaucetChainLogoIcon,
@@ -101,7 +101,10 @@ export const FaucetHub: React.FC<FaucetHubProps> = ({ onBack }) => {
     const [reserveInput, setReserveInput] = useState("");
     const [reserveError, setReserveError] = useState("");
     const [reserveSaving, setReserveSaving] = useState(false);
-    
+    const [siteInput, setSiteInput] = useState("");
+    const [siteError, setSiteError] = useState("");
+    const [siteSaving, setSiteSaving] = useState(false);
+
     // L2 Ledger state
     const [l2Stats, setL2Stats] = useState<L2Stats | null>(null);
     const [l2LookupWallet, setL2LookupWallet] = useState("");
@@ -384,6 +387,34 @@ export const FaucetHub: React.FC<FaucetHubProps> = ({ onBack }) => {
             setReserveError(e.message);
         } finally {
             setReserveSaving(false);
+        }
+    };
+
+    // Torneira cadastrada sem site fica fora da lista publica; aqui o dono
+    // inclui (ou tira) o dela. A URL vai dentro da mensagem assinada.
+    const handleSetSite = async (wallet: string, valor?: string) => {
+        setSiteError("");
+        setSiteSaving(true);
+        try {
+            const faucet = wallet.trim().toLowerCase();
+            const site = (valor ?? siteInput).trim() || null;
+            const sig = await signAction(authMethod, (ts) => faucetSiteMessage(faucet, site, ts));
+            const res = await fetch(`${API_BASE_URL}/api/faucethub/site`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", ...sessionHeaders() },
+                body: JSON.stringify({ wallet_address: faucet, site_url: site, ...sig })
+            });
+            const data = await res.json();
+            if (res.ok) {
+                setSiteInput("");
+                await fetchFaucets();
+            } else {
+                setSiteError(typeof data.detail === "string" ? data.detail : "Could not save the site.");
+            }
+        } catch (e: any) {
+            setSiteError(e.message);
+        } finally {
+            setSiteSaving(false);
         }
     };
 
@@ -956,6 +987,49 @@ const formataCobertura = (c: number): string =>
                                     )}
                                 </div>
                             </section>
+
+                            {/* Site da torneira: so o dono ve, e so assinando muda */}
+                            {selected && selected.wallet_address.toLowerCase() === eu && (
+                                <section className={panel}>
+                                    <div className={panelHead}>
+                                        <h2 className={h2}>
+                                            <GlobeAltIcon className="w-[18px] h-[18px] text-brand-primary" />
+                                            {tri("Your faucet's site", 'Site da sua torneira', 'Sitio de su grifo')}
+                                        </h2>
+                                    </div>
+                                    <div className="p-5 sm:p-6">
+                                        <p className="text-brand-secondary/80 text-xs mb-4 leading-relaxed">
+                                            {selected.site_url
+                                                ? tri('Listed, linking to ', 'Na lista, com link para ', 'En la lista, con enlace a ')
+                                                : tri('Not listed: only faucets with a site appear in the FaucetHub list.',
+                                                      'Fora da lista: só torneiras com site aparecem na lista da FaucetHub.',
+                                                      'Fuera de la lista: solo los grifos con sitio aparecen en la lista de FaucetHub.')}
+                                            {selected.site_url && <span className="font-mono break-all">{selected.site_url}</span>}
+                                        </p>
+                                        <div className="flex gap-2">
+                                            <input
+                                                id="faucethub-site"
+                                                type="url"
+                                                value={siteInput}
+                                                onChange={(e) => setSiteInput(e.target.value)}
+                                                placeholder="https://..."
+                                                className={`${field} flex-1 font-mono`}
+                                            />
+                                            <button onClick={() => handleSetSite(selected.wallet_address)}
+                                                    disabled={siteSaving || siteInput.trim() === ""} className={btnPrimary}>
+                                                {siteSaving ? tri('Signing...', 'Assinando...', 'Firmando...') : tri('Save', 'Salvar', 'Guardar')}
+                                            </button>
+                                            {selected.site_url && (
+                                                <button onClick={() => handleSetSite(selected.wallet_address, "")}
+                                                        disabled={siteSaving} className={btnGhost}>
+                                                    {tri('Remove', 'Remover', 'Quitar')}
+                                                </button>
+                                            )}
+                                        </div>
+                                        {siteError && <p className="text-red-300 text-xs mt-2">{siteError}</p>}
+                                    </div>
+                                </section>
+                            )}
 
                             {/* Declaracao de reserva: a outra metade do numero do painel */}
                             {selected && (() => {

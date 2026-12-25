@@ -33,6 +33,13 @@ be refused before it fills the table.
 
 Regenerating invalidates the old key immediately. Deploy the new one first.
 
+### `POST /api/faucethub/site` — signed by the faucet wallet
+
+Sets or clears the faucet's `site_url` after registration. Body:
+`wallet_address`, `site_url` (http/https, or `null` to clear), `signature`,
+`sig_timestamp`. The URL is part of the signed message, so a signature for one
+site does not work for another. The FaucetHub list shows only faucets with a site.
+
 ### `GET /api/faucethub/faucets`
 
 Every faucet on the network. No auth. This is how your faucet becomes visible to
