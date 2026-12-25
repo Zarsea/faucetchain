@@ -24,6 +24,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="faucetchain-campanha-")
 os.chdir(TMP)  # api_server abre 'blockchain.db' relativo ao cwd
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from assina_registro import carteira, registrar  # noqa: E402
 
 os.environ.setdefault("PASSWORD_SALT", "test-salt")
 # Cada teste registra uma torneira nova, e o teto de producao e 10 por hora por
@@ -53,14 +55,13 @@ _c = [600000]
 def _par():
     _n[0] += 1
     s = "%02x" % _n[0]
-    return "0x" + s * 20, "0x" + "ef" + s * 19
+    return carteira(f"campaign-claim-{s}"), "0x" + "ef" + s * 19
 
 
 def _torneira(client):
     """Registra uma torneira nova e devolve (api_key, torneira, usuario)."""
     torneira, usuario = _par()
-    r = client.post("/api/faucethub/register",
-                    json={"name": "FaucetHunter", "wallet_address": torneira})
+    r = registrar(client, "FaucetHunter", torneira)
     assert r.status_code == 200, r.text
     return r.json()["api_key"], torneira, usuario
 

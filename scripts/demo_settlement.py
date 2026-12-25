@@ -302,10 +302,15 @@ def main() -> None:
     # The join, and the reason this is one story instead of two. What the batch
     # below carries is not inserted by an operator: it is what the network
     # computed a click to be worth, at a rate nobody typed in.
-    faucet = Account.create().address.lower()
+    conta = Account.create()
+    faucet = conta.address.lower()
+    # The faucet wallet signs its own registration: the key pays out from it.
+    ts = int(time.time())
+    sig = conta.sign_message(encode_defunct(text=settlement.faucet_register_message(faucet, "7777", ts)))
     api_key = requests.post(
         f"{api}/api/faucethub/register",
-        json={"name": "Demo Partner Faucet", "wallet_address": faucet},
+        json={"name": "Demo Partner Faucet", "wallet_address": faucet,
+              "signature": "0x" + sig.signature.hex().removeprefix("0x"), "sig_timestamp": ts},
         timeout=30,
     ).json()["api_key"]
 

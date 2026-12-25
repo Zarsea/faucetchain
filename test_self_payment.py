@@ -80,7 +80,9 @@ def main() -> int:
     conn.close()
 
     client = TestClient(api_server.app)
-    chave = client.post("/api/faucethub/register", json={
+    # conta custodial: o cadastro vale pela sessao dela
+    sessao = {"X-Session-Token": api_server.issue_session(TORNEIRA)["session_token"]}
+    chave = client.post("/api/faucethub/register", headers=sessao, json={
         "name": "FaucetHunter", "wallet_address": TORNEIRA}).json()["api_key"]
 
     def acumula(quem, quantos):

@@ -20,10 +20,11 @@ that anyone can check what this network claims, including your users and you.
 ### `POST /api/faucethub/register`
 
 ```json
-{ "name": "My Faucet", "wallet_address": "0x...", "site_url": "https://..." }
+{ "name": "My Faucet", "wallet_address": "0x...", "site_url": "https://...",
+  "signature": "0x...", "sig_timestamp": 1789618329 }
 ```
 
-Returns the faucet record and an **API key, shown once**. Store it as a secret on
+The wallet itself signs the registration (EIP-191), because the key pays out from its balance. The simplest way is the Connect your faucet screen. By hand, sign the sentence that starts `FaucetChain: register this wallet as a faucet` (built by `faucet_register_message` in settlement.py) and send `signature` and `sig_timestamp`. Returns the faucet record and an **API key, shown once**. Store it as a secret on
 your server. Rate limited per IP per hour; a loop that registers repeatedly will
 be refused before it fills the table.
 
@@ -31,6 +32,13 @@ be refused before it fills the table.
 ### `POST /api/faucethub/regenerate-key` — needs `X-Session-Token`
 
 Regenerating invalidates the old key immediately. Deploy the new one first.
+
+### `POST /api/faucethub/site` — signed by the faucet wallet
+
+Sets or clears the faucet's `site_url` after registration. Body:
+`wallet_address`, `site_url` (http/https, or `null` to clear), `signature`,
+`sig_timestamp`. The URL is part of the signed message, so a signature for one
+site does not work for another. The FaucetHub list shows only faucets with a site.
 
 ### `GET /api/faucethub/faucets`
 

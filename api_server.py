@@ -1079,10 +1079,23 @@ def get_address_transactions(address: str, limit: int = 50):
     except Exception as e:
         raise falha_interna(e)
 
+def _site_navegavel(v):
+    # Vira href numa tela publica.
+    v = (v or "").strip()
+    if not v:
+        return None
+    partes = urlsplit(v)
+    if len(v) > 300 or partes.scheme not in ("http", "https") or not partes.netloc:
+        raise ValueError("site_url must be an http or https address up to 300 characters")
+    return v
+
+
 class FaucetRegisterRequest(BaseModel):
     name: str
     wallet_address: str
     site_url: Optional[str] = None
+    signature: Optional[str] = None
+    sig_timestamp: Optional[int] = None
 
     @validator("name")
     def nome_curto(cls, v):
@@ -1090,19 +1103,50 @@ class FaucetRegisterRequest(BaseModel):
             raise ValueError("name must have between 1 and 100 characters")
         return v
 
-    @validator("site_url")
-    def site_navegavel(cls, v):
-        # Vira href numa tela publica, e o cadastro nao pede login.
-        v = (v or "").strip()
-        if not v:
-            return None
-        partes = urlsplit(v)
-        if len(v) > 300 or partes.scheme not in ("http", "https") or not partes.netloc:
-            raise ValueError("site_url must be an http or https address up to 300 characters")
-        return v
+    _site = validator("site_url", allow_reuse=True)(_site_navegavel)
+
+
+class FaucetSiteRequest(BaseModel):
+    wallet_address: str
+    site_url: Optional[str] = None
+    signature: Optional[str] = None
+    sig_timestamp: Optional[int] = None
+
+    _site = validator("site_url", allow_reuse=True)(_site_navegavel)
+
+
+@app.post("/api/faucethub/site")
+async def set_faucet_site(req: FaucetSiteRequest, x_session_token: Optional[str] = Header(None)):
+    """Set or clear the site of a faucet that is already registered.
+
+    The FaucetHub list shows only faucets with a site, and before this route a
+    faucet registered without one had no way to get on it.
+    """
+    try:
+        wallet_lower = normalize_address(req.wallet_address)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    require_action_signature(
+        wallet_lower,
+        settlement.faucet_site_message(wallet_lower, req.site_url, CHAIN_ID, req.sig_timestamp or 0),
+        req.signature, req.sig_timestamp, x_session_token
+    )
+
+    conn = get_db_connection()
+    try:
+        cur = conn.execute("UPDATE faucet_registry SET site_url = ? WHERE wallet_address = ?",
+                           (req.site_url, wallet_lower))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Faucet not registered")
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "success", "wallet_address": wallet_lower, "site_url": req.site_url}
 
 @app.post("/api/faucethub/register")
-async def register_faucet(req: FaucetRegisterRequest, request: Request):
+async def register_faucet(req: FaucetRegisterRequest, request: Request,
+                          x_session_token: Optional[str] = Header(None)):
     # Cada registro devolve uma chave de API. Sem teto, um laco fabrica
     # torneiras e chaves ate encher a tabela.
     if not within_rate("register", request.client.host, REGISTER_HOURLY_PER_IP):
@@ -1111,7 +1155,15 @@ async def register_faucet(req: FaucetRegisterRequest, request: Request):
         wallet_lower = normalize_address(req.wallet_address)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-        
+
+    # A chave que sai daqui paga do saldo desta carteira (/settle). Sem prova
+    # de dono, registrar a carteira de outra pessoa entregava o saldo dela.
+    require_action_signature(
+        wallet_lower,
+        settlement.faucet_register_message(wallet_lower, CHAIN_ID, req.sig_timestamp or 0),
+        req.signature, req.sig_timestamp, x_session_token
+    )
+
     conn = get_db_connection()
     c = conn.cursor()
     api_key = generate_api_key()

@@ -63,7 +63,8 @@ OPEN_BY_DESIGN = {
     "POST /api/auth/telegram": "issues the session; proves itself by Telegram's HMAC "
                                "over the bot token, checked here before anything is written",
     # Registration creates the identity that later calls authenticate against.
-    "POST /api/faucethub/register": "creates the faucet; returns its key once",
+    # (POST /api/faucethub/register left this list on 24/12/2026: its key pays
+    # out from the wallet's balance, so the wallet now signs.)
     "POST /api/mining/register": "creates the node; reconnecting to an existing "
                                  "node id needs that node's token",
     # The relayer only signs a withdrawal it built and verified itself, and that

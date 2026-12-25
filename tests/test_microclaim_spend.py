@@ -30,6 +30,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="faucetchain-spend-")
 os.chdir(TMP)
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from assina_registro import carteira, registrar  # noqa: E402
 
 os.environ.setdefault("PASSWORD_SALT", "test-salt")
 os.environ.setdefault("REGISTER_HOURLY_PER_IP", "500")
@@ -52,11 +54,10 @@ _n = [0]
 def _torneira(client):
     """Registra uma torneira e devolve (api_key, faucet_wallet)."""
     _n[0] += 1
-    carteira = "0x" + ("%02x" % _n[0]) * 20
-    r = client.post("/api/faucethub/register",
-                    json={"name": "FaucetHunter", "wallet_address": carteira})
+    wallet = carteira(f"microclaim-spend-{_n[0]}")
+    r = registrar(client, "FaucetHunter", wallet)
     assert r.status_code == 200, r.text
-    return r.json()["api_key"], carteira
+    return r.json()["api_key"], wallet
 
 
 def _usuario():

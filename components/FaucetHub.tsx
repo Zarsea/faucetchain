@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { API_BASE_URL } from '../apiConfig';
 import { useAuth, sessionHeaders } from './AuthContext';
-import { signAction } from '../utils/actionSignature';import { withdrawMessage, depositMessage, apiKeyRotateMessage, reserveDeclareMessage } from '../utils/actionMessage';
+import { signAction } from '../utils/actionSignature';import { withdrawMessage, depositMessage, apiKeyRotateMessage, reserveDeclareMessage, faucetRegisterMessage, faucetSiteMessage } from '../utils/actionMessage';
 import { dataHoraLocal, dataLocal, numeroLocal, useLanguage } from './LanguageContext';
 import {
     ArrowPathIcon, BoltIcon, ChartBarIcon, CheckCircleIcon, CodeBracketIcon, FaucetChainLogoIcon,
@@ -80,7 +80,6 @@ export const FaucetHub: React.FC<FaucetHubProps> = ({ onBack }) => {
     const [loading, setLoading] = useState(true);
     const [showRegister, setShowRegister] = useState(false);
     const [newName, setNewName] = useState("");
-    const [newWallet, setNewWallet] = useState("");
     const [registerError, setRegisterError] = useState("");
     const [generatedKey, setGeneratedKey] = useState<string | null>(null);
     const [selectedFaucet, setSelectedFaucet] = useState<string | null>(null);
@@ -89,6 +88,8 @@ export const FaucetHub: React.FC<FaucetHubProps> = ({ onBack }) => {
     // chamada Proof of Reserve. Nada era lido, e o numero nao podia estar
     // errado porque nao era medido.
     const [por, setPor] = useState<any | null>(null);
+    const [stakeLocked, setStakeLocked] = useState<number | null>(null);
+    const [newSite, setNewSite] = useState("");
     const [keyInfo, setKeyInfo] = useState<ApiKeyInfo | null>(null);
     // Fica so nesta tela, ate trocar de torneira. Nao vai para o estado global
     // nem para o storage: uma chave na aba aberta ja e exposicao suficiente.
@@ -100,7 +101,10 @@ export const FaucetHub: React.FC<FaucetHubProps> = ({ onBack }) => {
     const [reserveInput, setReserveInput] = useState("");
     const [reserveError, setReserveError] = useState("");
     const [reserveSaving, setReserveSaving] = useState(false);
-    
+    const [siteInput, setSiteInput] = useState("");
+    const [siteError, setSiteError] = useState("");
+    const [siteSaving, setSiteSaving] = useState(false);
+
     // L2 Ledger state
     const [l2Stats, setL2Stats] = useState<L2Stats | null>(null);
     const [l2LookupWallet, setL2LookupWallet] = useState("");
@@ -139,6 +143,17 @@ export const FaucetHub: React.FC<FaucetHubProps> = ({ onBack }) => {
         }
     };
 
+    // O cofre de staking guarda o $CLAIM travado em posicoes; somado a caucao
+    // das torneiras, e o que esta parado e nao circula.
+    const fetchStakeLocked = async () => {
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/staking/stats`);
+            if (res.ok) setStakeLocked(Number((await res.json()).totalLocked) || 0);
+        } catch (e) {
+            console.error("Failed to fetch staking stats", e);
+        }
+    };
+
     const fetchL2Stats = async () => {
         try {
             const res = await fetch(`${API_BASE_URL}/api/faucethub/microclaim/stats`);
@@ -168,6 +183,7 @@ export const FaucetHub: React.FC<FaucetHubProps> = ({ onBack }) => {
 
     useEffect(() => {
         fetchFaucets();
+        fetchStakeLocked();
         fetchProofOfReserve();
         fetchL2Stats();
         fetchLeaderboard();
@@ -267,10 +283,15 @@ export const FaucetHub: React.FC<FaucetHubProps> = ({ onBack }) => {
         setRegisterError("");
         setGeneratedKey(null);
         try {
+            // A chave que o cadastro devolve paga do saldo desta carteira, entao
+            // so a carteira conectada se cadastra, e assinando.
+            if (!userAddress) throw new Error(tri('Connect your wallet first.', 'Conecte sua carteira primeiro.', 'Conecte su billetera primero.'));
+            const faucet = userAddress.trim().toLowerCase();
+            const sig = await signAction(authMethod, (ts) => faucetRegisterMessage(faucet, ts));
             const res = await fetch(`${API_BASE_URL}/api/faucethub/register`, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name: newName, wallet_address: newWallet })
+                headers: { "Content-Type": "application/json", ...sessionHeaders() },
+                body: JSON.stringify({ name: newName, wallet_address: faucet, site_url: newSite.trim() || null, ...sig })
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || "Registration failed");
@@ -369,6 +390,34 @@ export const FaucetHub: React.FC<FaucetHubProps> = ({ onBack }) => {
         }
     };
 
+    // Torneira cadastrada sem site fica fora da lista publica; aqui o dono
+    // inclui (ou tira) o dela. A URL vai dentro da mensagem assinada.
+    const handleSetSite = async (wallet: string, valor?: string) => {
+        setSiteError("");
+        setSiteSaving(true);
+        try {
+            const faucet = wallet.trim().toLowerCase();
+            const site = (valor ?? siteInput).trim() || null;
+            const sig = await signAction(authMethod, (ts) => faucetSiteMessage(faucet, site, ts));
+            const res = await fetch(`${API_BASE_URL}/api/faucethub/site`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", ...sessionHeaders() },
+                body: JSON.stringify({ wallet_address: faucet, site_url: site, ...sig })
+            });
+            const data = await res.json();
+            if (res.ok) {
+                setSiteInput("");
+                await fetchFaucets();
+            } else {
+                setSiteError(typeof data.detail === "string" ? data.detail : "Could not save the site.");
+            }
+        } catch (e: any) {
+            setSiteError(e.message);
+        } finally {
+            setSiteSaving(false);
+        }
+    };
+
     const copyToClipboard = (text: string) => {
         navigator.clipboard.writeText(text);
         setKeyCopied(true);
@@ -396,15 +445,21 @@ const formataCobertura = (c: number): string =>
         ? `${numeroLocal(c, { maximumFractionDigits: 0 })}×`
         : `${(c * 100).toFixed(0)}%`;
 
-    const totalLiquidity = faucets.reduce((acc, f) => acc + f.liquidity, 0);
+    // So entra no quadro a torneira que registrou o site: um endereco sem site
+    // nao leva ninguem a lugar nenhum. A de quem esta conectado aparece sempre,
+    // porque os controles de dono (chave, caucao) partem dela.
+    const eu = (userAddress || '').toLowerCase();
+    const listed = faucets.filter(f => f.site_url || f.wallet_address.toLowerCase() === eu);
+    const escrowLocked = faucets.reduce((acc, f) => acc + f.reserve, 0);
+    const totalLiquidity = listed.reduce((acc, f) => acc + f.liquidity, 0);
     // Somar saldos e chamar o total de "reservas" era a mesma confusao de
     // sempre. Reserva e o que a torneira declarou; saldo e o que ela tem. Os
     // dois juntos dizem algo; um sozinho, com o nome do outro, nao diz nada.
-    const totalDeclared = faucets.reduce((acc, f) => acc + f.reserve, 0);
-    const declaredCount = faucets.filter(f => f.reserve > 0).length;
-    const shortCount = faucets.filter(f => f.coverage !== null && f.coverage < 1).length;
-    const totalOwed = faucets.reduce((acc, f) => acc + f.owed, 0);
-    const activeCount = faucets.filter(f => f.status === "Ativa").length;
+    const totalDeclared = listed.reduce((acc, f) => acc + f.reserve, 0);
+    const declaredCount = listed.filter(f => f.reserve > 0).length;
+    const shortCount = listed.filter(f => f.coverage !== null && f.coverage < 1).length;
+    const totalOwed = listed.reduce((acc, f) => acc + f.owed, 0);
+    const activeCount = listed.filter(f => f.status === "Ativa").length;
 
     // "Ativa" e "Hiato" sao valores que a API devolve, e a API e publica: um
     // parceiro pode estar lendo exatamente essas palavras. Entao o valor nao
@@ -412,7 +467,7 @@ const formataCobertura = (c: number): string =>
     // o servidor manda de verdade.
     const statusEmIngles = (valor: string) =>
         valor === 'Ativa' ? 'Active' : valor === 'Hiato' ? 'Idle' : valor;
-    const totalSettlements = faucets.reduce((acc, f) => acc + f.settlements, 0);
+    const totalSettlements = listed.reduce((acc, f) => acc + f.settlements, 0);
 
     // Map layout: faucets on the left (L2), users on the right (L1 recipients).
     const MAP_FAUCET_X = 92;
@@ -567,13 +622,13 @@ const formataCobertura = (c: number): string =>
                         rodam no mount, antes deste portao -- e mesmo assim a tela so
                         mostrava a parede. Prometer uma coisa e entregar outra e pior
                         que nao prometer. */}
-                    {faucets.length > 0 && (
+                    {listed.length > 0 && (
                         <div className="mt-8 pt-6 border-t border-brand-border">
                             <p className={`${label} mb-3`}>
-                                Public board · {faucets.length} faucets
+                                Public board · {listed.length} faucets
                             </p>
                             <div className="divide-y divide-brand-border border border-brand-border rounded-xl overflow-hidden max-h-72 overflow-y-auto custom-scrollbar">
-                                {faucets.map((f, i) => (
+                                {listed.map((f, i) => (
                                     <div key={i} className="flex items-center justify-between gap-3 px-3 py-2.5 bg-brand-bg">
                                         <div className="flex items-center gap-3 min-w-0">
                                             <WalletIdenticon address={f.wallet_address} size={28} />
@@ -644,7 +699,7 @@ const formataCobertura = (c: number): string =>
                         <div className="p-5 border-b lg:border-b-0 border-r">
                             <p className={label}>Faucets connected</p>
                             <p className="mt-2 font-mono tabular-nums text-3xl font-semibold text-brand-secondary tracking-[-0.03em]">
-                                {loading ? "…" : faucets.length}
+                                {loading ? "…" : listed.length}
                             </p>
                             <p className="mt-1 flex items-center gap-1.5 text-xs text-brand-muted">
                                 <LiveDot on={activeCount > 0} /> {activeCount} active
@@ -677,11 +732,13 @@ const formataCobertura = (c: number): string =>
                             <p className="mt-1 text-xs text-brand-muted">On-chain settlements</p>
                         </div>
                         <div className="p-5">
-                            <p className={label}>Active API keys</p>
+                            <p className={label}>{tri('$CLAIM locked', '$CLAIM travados', '$CLAIM bloqueados')}</p>
                             <p className="mt-2 font-mono tabular-nums text-3xl font-semibold text-brand-secondary tracking-[-0.03em]">
-                                {loading ? "…" : faucets.length}
+                                {loading || stakeLocked === null ? "…" : numeroLocal(stakeLocked + escrowLocked, {maximumFractionDigits: 0})}
                             </p>
-                            <p className="mt-1 text-xs text-brand-muted">Connected integrations</p>
+                            <p className="mt-1 text-xs text-brand-muted leading-relaxed">
+                                {stakeLocked === null ? '' : `${numeroLocal(stakeLocked, {maximumFractionDigits: 0})} ${tri('in staking', 'em staking', 'en staking')} · ${numeroLocal(escrowLocked, {maximumFractionDigits: 0})} ${tri('in faucet escrow', 'em caução das torneiras', 'en garantía de los grifos')}`}
+                            </p>
                         </div>
                     </section>
 
@@ -714,13 +771,18 @@ const formataCobertura = (c: number): string =>
                                                     required
                                                 />
                                                 <input
-                                                    id="faucethub-register-wallet"
-                                                    type="text" placeholder={tri('Wallet address (0x...)', 'Endereço da carteira (0x...)',
-                                                                                 'Dirección de la billetera (0x...)')} value={newWallet}
-                                                    onChange={e => setNewWallet(e.target.value)}
+                                                    id="faucethub-register-site"
+                                                    type="url" placeholder={tri('Faucet site (https://...): only faucets with a site are listed',
+                                                                                'Site da torneira (https://...): só torneiras com site aparecem na lista',
+                                                                                'Sitio del grifo (https://...): solo los grifos con sitio aparecen en la lista')} value={newSite}
+                                                    onChange={e => setNewSite(e.target.value)}
                                                     className={`${field} font-mono`}
-                                                    required
                                                 />
+                                                <p id="faucethub-register-wallet" className="text-brand-secondary/80 text-xs font-mono break-all">
+                                                    {userAddress || tri('Connect your wallet first: it signs the registration.',
+                                                                        'Conecte sua carteira primeiro: ela assina o cadastro.',
+                                                                        'Conecte su billetera primero: ella firma el registro.')}
+                                                </p>
                                                 {registerError && <p className="text-red-300 text-xs">{registerError}</p>}
                                                 <button type="submit" className={`${btnPrimary} w-full min-h-[40px] text-sm`}>
                                                     {tri('Link to FaucetHub', 'Vincular ao FaucetHub',
@@ -750,7 +812,7 @@ const formataCobertura = (c: number): string =>
                                                 </code>
                                             </div>
                                             <button
-                                                onClick={() => { setShowRegister(false); setGeneratedKey(null); setNewName(""); setNewWallet(""); }}
+                                                onClick={() => { setShowRegister(false); setGeneratedKey(null); setNewName(""); setNewSite(""); }}
                                                 className={`${btnGhost} w-full min-h-[40px] text-sm`}
                                             >
                                                 Close
@@ -761,11 +823,11 @@ const formataCobertura = (c: number): string =>
                             )}
 
                             <div className="flex-1 overflow-y-auto custom-scrollbar p-3 sm:p-4 space-y-2">
-                                {loading && !faucets.length && <p className="text-brand-muted text-sm text-center py-8">Reading network activity...</p>}
-                                {!loading && faucets.length === 0 && (
+                                {loading && !listed.length && <p className="text-brand-muted text-sm text-center py-8">Reading network activity...</p>}
+                                {!loading && listed.length === 0 && (
                                     <p className="text-brand-muted text-sm text-center py-8">No faucet registered yet.</p>
                                 )}
-                                {faucets.map((faucet, idx) => {
+                                {listed.map((faucet, idx) => {
                                     const isSel = selectedFaucet === faucet.wallet_address;
                                     const pick = () => { setSelectedFaucet(faucet.wallet_address); fetchKeyInfo(faucet.wallet_address); };
                                     return (
@@ -925,6 +987,49 @@ const formataCobertura = (c: number): string =>
                                     )}
                                 </div>
                             </section>
+
+                            {/* Site da torneira: so o dono ve, e so assinando muda */}
+                            {selected && selected.wallet_address.toLowerCase() === eu && (
+                                <section className={panel}>
+                                    <div className={panelHead}>
+                                        <h2 className={h2}>
+                                            <GlobeAltIcon className="w-[18px] h-[18px] text-brand-primary" />
+                                            {tri("Your faucet's site", 'Site da sua torneira', 'Sitio de su grifo')}
+                                        </h2>
+                                    </div>
+                                    <div className="p-5 sm:p-6">
+                                        <p className="text-brand-secondary/80 text-xs mb-4 leading-relaxed">
+                                            {selected.site_url
+                                                ? tri('Listed, linking to ', 'Na lista, com link para ', 'En la lista, con enlace a ')
+                                                : tri('Not listed: only faucets with a site appear in the FaucetHub list.',
+                                                      'Fora da lista: só torneiras com site aparecem na lista da FaucetHub.',
+                                                      'Fuera de la lista: solo los grifos con sitio aparecen en la lista de FaucetHub.')}
+                                            {selected.site_url && <span className="font-mono break-all">{selected.site_url}</span>}
+                                        </p>
+                                        <div className="flex gap-2">
+                                            <input
+                                                id="faucethub-site"
+                                                type="url"
+                                                value={siteInput}
+                                                onChange={(e) => setSiteInput(e.target.value)}
+                                                placeholder="https://..."
+                                                className={`${field} flex-1 font-mono`}
+                                            />
+                                            <button onClick={() => handleSetSite(selected.wallet_address)}
+                                                    disabled={siteSaving || siteInput.trim() === ""} className={btnPrimary}>
+                                                {siteSaving ? tri('Signing...', 'Assinando...', 'Firmando...') : tri('Save', 'Salvar', 'Guardar')}
+                                            </button>
+                                            {selected.site_url && (
+                                                <button onClick={() => handleSetSite(selected.wallet_address, "")}
+                                                        disabled={siteSaving} className={btnGhost}>
+                                                    {tri('Remove', 'Remover', 'Quitar')}
+                                                </button>
+                                            )}
+                                        </div>
+                                        {siteError && <p className="text-red-300 text-xs mt-2">{siteError}</p>}
+                                    </div>
+                                </section>
+                            )}
 
                             {/* Declaracao de reserva: a outra metade do numero do painel */}
                             {selected && (() => {

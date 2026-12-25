@@ -27,11 +27,13 @@ if sys.platform == "win32":      # the demo gets screen-recorded; cp1252 mangles
 
 import requests
 from eth_account import Account
+from eth_account.messages import encode_defunct
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import distribution  # noqa: E402
+import settlement  # noqa: E402
 
 UNIT = 10 ** 6       # six decimals, as the campaigns use
 
@@ -66,9 +68,15 @@ def main() -> None:
 
     # ---------------------------------------------------------------- 1
     step(1, "A faucet joins the network")
-    faucet = Account.create().address.lower()
+    conta = Account.create()
+    faucet = conta.address.lower()
+    # The faucet wallet signs its own registration: the key pays out from it.
+    ts = int(time.time())
+    sig = conta.sign_message(encode_defunct(text=settlement.faucet_register_message(faucet, "7777", ts)))
     r = requests.post(f"{api}/api/faucethub/register",
-                      json={"name": "Demo Partner Faucet", "wallet_address": faucet}, timeout=30)
+                      json={"name": "Demo Partner Faucet", "wallet_address": faucet,
+                            "signature": "0x" + sig.signature.hex().removeprefix("0x"), "sig_timestamp": ts},
+                      timeout=30)
     r.raise_for_status()
     api_key = r.json()["api_key"]
     print(f"    faucet  {faucet}")

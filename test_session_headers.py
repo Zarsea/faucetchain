@@ -44,9 +44,7 @@ def rotas_que_exigem_assinatura() -> set:
 # Chamadas que o navegador faz sem agir por ninguem: leem, ou criam algo que
 # ainda nao pertence a conta nenhuma. Cada nome aqui e uma decisao, como a lista
 # do inventario do servidor.
-SEM_SESSAO = {
-    "/api/faucethub/register": "registra uma torneira nova; o servidor ainda nao exige prova de quem registra",
-}
+SEM_SESSAO = {}
 
 
 def main() -> int:

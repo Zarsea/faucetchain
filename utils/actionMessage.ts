@@ -123,6 +123,25 @@ export const apiKeyRevealMessage = (faucet: string, ts: number): string =>
         ts
     );
 
+export const faucetRegisterMessage = (faucet: string, ts: number): string =>
+    actionMessage(
+        'register this wallet as a faucet',
+        'Signing lists this wallet as a faucet and issues its API key. That key ' +
+        "pays out from this wallet's balance, so only the wallet's owner can ask " +
+        'for it.',
+        [['Faucet', faucet]],
+        ts
+    );
+
+export const faucetSiteMessage = (faucet: string, siteUrl: string | null, ts: number): string =>
+    actionMessage(
+        "set your faucet's site",
+        'Signing sets the address the FaucetHub list links to for this faucet. ' +
+        'An empty site takes the faucet off that list.',
+        [['Faucet', faucet], ['Site', siteUrl || '(none)']],
+        ts
+    );
+
 export const apiKeyRotateMessage = (faucet: string, ts: number): string =>
     actionMessage(
         'replace your API key',
