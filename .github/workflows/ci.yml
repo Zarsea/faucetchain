@@ -37,6 +37,8 @@ jobs:
 
       - name: Notary signs only when check A passes
         run: python tests/test_notary_gate.py
+      - name: demo_ claims are sealed in a v2 block that verifies
+        run: python tests/test_seal_demo_claims.py
 
       - name: The site route serves nothing outside dist/
         run: python tests/test_spa_path_traversal.py
