@@ -40,6 +40,17 @@ Sets or clears the faucet's `site_url` after registration. Body:
 `sig_timestamp`. The URL is part of the signed message, so a signature for one
 site does not work for another. The FaucetHub list shows only faucets with a site.
 
+### `POST /api/faucethub/campaign` — signed by the faucet wallet
+
+Registers a Solana campaign the faucet opened itself and enrolls the faucet in
+it, with no operator token. Body: `wallet_address`, `campaign_id`, optional
+`name`, `signature`, `sig_timestamp`. Before calling, link the faucet's Solana
+wallet with `POST /api/solana/link`; the campaign must be opened on Solana by
+that wallet, with this server's publishing key as operator. The server reads the
+campaign account from Solana and refuses `404` if it is not there, `400` if it is
+closed or names another operator, and `409` if the id is already registered to
+another sponsor. Answers `503` while the server has no publishing key configured.
+
 ### `GET /api/faucethub/faucets`
 
 Every faucet on the network. No auth. This is how your faucet becomes visible to
