@@ -260,6 +260,20 @@ def faucet_site_message(faucet, site_url, chain_id, ts) -> str:
     )
 
 
+def faucet_campaign_message(faucet, campaign_id, sponsor, chain_id, ts) -> str:
+    # O patrocinador entra na sentenca: e ele que diz qual campanha da Solana
+    # esta sendo reclamada, porque o id sozinho se repete entre patrocinadores.
+    return action_message(
+        "register your faucet's campaign",
+        "Signing lists this Solana campaign under your faucet. The server checks on "
+        "Solana that the campaign exists and was opened by the Solana wallet linked "
+        "to this faucet.",
+        [("Faucet", faucet), ("Campaign", str(campaign_id)), ("Sponsor", sponsor)],
+        chain_id,
+        ts,
+    )
+
+
 def api_key_rotate_message(faucet, chain_id, ts) -> str:
     return action_message(
         "replace your API key",

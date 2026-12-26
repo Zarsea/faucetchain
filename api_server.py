@@ -8430,21 +8430,117 @@ async def register_campaign(
     conferir_mint_na_cadeia(req.mint.strip())
 
     conn = get_db_connection()
-    c = conn.cursor()
     nome = clean_campaign_name(req.name)
+    _gravar_campanha(conn, req.campaign_id, req.sponsor.strip(), req.mint.strip(), nome)
+    conn.commit()
+    conn.close()
+    return {"status": "registered", "campaign_id": req.campaign_id, "name": nome}
+
+
+def _gravar_campanha(conn, campaign_id, sponsor, mint, nome):
     # COALESCE e o que separa "nao mandei nome" de "quero apagar o nome": uma
     # re-chamada para corrigir o mint nao deve levar o nome embora com ela.
-    c.execute(
+    conn.execute(
         """INSERT INTO settlement_campaigns (campaign_id, sponsor, mint, registered_at, name)
            VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(campaign_id) DO UPDATE SET sponsor = excluded.sponsor,
                                                   mint = excluded.mint,
                                                   name = COALESCE(excluded.name, settlement_campaigns.name)""",
-        (req.campaign_id, req.sponsor.strip(), req.mint.strip(), int(_time.time()), nome),
+        (campaign_id, sponsor, mint, int(_time.time()), nome),
     )
-    conn.commit()
-    conn.close()
-    return {"status": "registered", "campaign_id": req.campaign_id, "name": nome}
+
+
+class FaucetCampaignRequest(BaseModel):
+    wallet_address: str
+    campaign_id: int
+    name: Optional[str] = None
+    signature: Optional[str] = None
+    sig_timestamp: Optional[int] = None
+
+
+@app.post("/api/faucethub/campaign")
+async def register_own_campaign(req: FaucetCampaignRequest, x_session_token: Optional[str] = Header(None)):
+    """A faucet registers the Solana campaign it opened itself, without the operator token.
+
+    Nothing is taken on the faucet's word: the campaign account is read from
+    Solana, its sponsor must be the Solana wallet this faucet linked (that link
+    already proved key ownership on both sides), and its operator must be the
+    key this server publishes roots with. A campaign naming any other operator
+    accrues rewards no batch can ever pay.
+    """
+    import solana_settlement as chain
+
+    try:
+        faucet = normalize_address(req.wallet_address)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if req.campaign_id <= 0:
+        raise HTTPException(status_code=400, detail="campaign_id must be positive")
+
+    conn = get_db_connection()
+    try:
+        if not conn.execute("SELECT 1 FROM faucet_registry WHERE wallet_address = ?", (faucet,)).fetchone():
+            raise HTTPException(status_code=404, detail="Faucet not registered")
+        link = conn.execute("SELECT solana_address FROM solana_links WHERE user_address = ?", (faucet,)).fetchone()
+    finally:
+        conn.close()
+    if not link:
+        raise HTTPException(status_code=400,
+                            detail="Link this faucet's Solana wallet first (/api/solana/link); "
+                                   "the campaign must be opened by that wallet")
+    sponsor = link["solana_address"]
+
+    require_action_signature(
+        faucet,
+        settlement.faucet_campaign_message(faucet, req.campaign_id, sponsor, CHAIN_ID, req.sig_timestamp or 0),
+        req.signature, req.sig_timestamp, x_session_token
+    )
+
+    operador = (os.getenv("SOLANA_OPERATOR_PUBKEY") or "").strip()
+    if not operador:
+        raise HTTPException(status_code=503,
+                            detail="Self-registration is closed: this server has no publishing key configured")
+
+    try:
+        idl = chain.load_idl()
+        pid = chain.program_id(idl)
+        data = chain.fetch_accounts(chain.default_rpc_url(),
+                                    [chain.campaign_pda(pid, chain.Pubkey.from_string(sponsor), req.campaign_id)])[0]
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Could not read the campaign on Solana: {e}")
+    if data is None:
+        raise HTTPException(status_code=404,
+                            detail=f"No campaign {req.campaign_id} opened by {sponsor} on Solana")
+    marca = next(bytes(a["discriminator"]) for a in idl["accounts"] if a["name"] == "Campaign")
+    if data[:8] != marca:
+        raise HTTPException(status_code=400, detail="That address holds no Campaign account")
+    campanha = chain.decode_campaign(data)
+    if campanha["closed"]:
+        raise HTTPException(status_code=400, detail="That campaign is closed on Solana")
+    if campanha["operator"] != operador:
+        raise HTTPException(status_code=400,
+                            detail=f"The campaign's operator is {campanha['operator']}, not this server's "
+                                   f"publishing key {operador}; no batch could ever pay it")
+    conferir_mint_na_cadeia(campanha["mint"])
+
+    nome = clean_campaign_name(req.name)
+    conn = get_db_connection()
+    try:
+        # O id se repete entre patrocinadores na Solana, mas aqui e chave.
+        # Sem esta recusa, uma torneira tomaria a linha de outra campanha.
+        dono = conn.execute("SELECT sponsor FROM settlement_campaigns WHERE campaign_id = ?",
+                            (req.campaign_id,)).fetchone()
+        if dono and dono["sponsor"] != sponsor:
+            raise HTTPException(status_code=409,
+                                detail=f"Campaign id {req.campaign_id} is already registered to another sponsor")
+        _gravar_campanha(conn, req.campaign_id, sponsor, campanha["mint"], nome)
+        conn.execute("INSERT OR IGNORE INTO campaign_faucets (campaign_id, faucet_wallet, enrolled_at) "
+                     "VALUES (?, ?, ?)", (req.campaign_id, faucet, int(_time.time())))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "registered", "campaign_id": req.campaign_id, "sponsor": sponsor,
+            "mint": campanha["mint"], "faucet": faucet, "name": nome}
 
 
 class TokenRegisterRequest(BaseModel):
