@@ -2900,13 +2900,8 @@ async def get_epoch_root(epoch_id: int, epoch_size: int = 128):
 
         leaf_count = len(block_hashes)
         updated_at = int(datetime.now().timestamp())
-
-        # upsert cache
-        c.execute('''
-            INSERT OR REPLACE INTO epoch_roots (epoch_id, epoch_size, start_height, end_height, root, leaf_count, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        ''', (epoch_id, epoch_size, start_height, start_height + leaf_count - 1, root_hex, leaf_count, updated_at))
-        conn.commit()
+        # Nada de gravar em epoch_roots aqui: um INSERT OR REPLACE a partir de
+        # um GET publico trocava a linha inteira e apagava a assinatura do notario.
         conn.close()
 
         return {
