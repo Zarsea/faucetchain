@@ -311,4 +311,10 @@ October 12, 2026. FaucetChain existed as a prototype before the event;
 [PRIOR_WORK.md](PRIOR_WORK.md) states exactly what, and the `pre-hackathon` tag
 marks the baseline commit. Everything after it is hackathon work.
 
+Built with AI assistance: the code was written with Claude Code (Anthropic) as
+a coding assistant. The design, the decisions and what ships are the author's,
+and every change goes through the tests and the public auditor like any other.
+Older commits carry a `Co-Authored-By: Claude` line; newer ones do not, and
+this paragraph says it once instead.
+
 MIT licensed — see [LICENSE](LICENSE).
