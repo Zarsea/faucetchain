@@ -45,11 +45,15 @@ asking us for anything.
 |---|---|
 | Live testnet | [faucetchain.com.br](https://www.faucetchain.com.br) |
 | Program | [`64LW8DZcrttzaZ5RTTxAytfCGdb3QvDeTq5pUY7WBqSm`](https://explorer.solana.com/address/64LW8DZcrttzaZ5RTTxAytfCGdb3QvDeTq5pUY7WBqSm?cluster=devnet) |
-| Settlement batches built | 22 |
-| Merkle roots published on-chain | 7 |
+| Settlement batches built | 34 |
+| Merkle roots published on-chain | 19 |
 | Wallets that have claimed | 16 |
-| Claims recorded | 95 |
-| $CLAIM emitted | 167,000.80 of a fixed **99,000,000** cap (`MAX_SUPPLY`) |
+| Claims recorded | 345 |
+| $CLAIM emitted | 3,182,845.57 of a fixed **99,000,000** cap (`MAX_SUPPLY`) |
+| Epoch-root notary | `0xF3f4818Ed851A6Df8f3323B7b789350386771F3a` |
+
+Counted on 28/12/2026 from `/api/solana/batches` and `/api/chain/export`; the
+emitted total is what `verify_chain.py` reports.
 
 One batch, end to end, in case the table reads like a claim rather than a fact.
 Batch 22 released 178,914,405 units against one root in two leaves. 136,174,606
@@ -59,6 +63,18 @@ cannot reach the treasury's share, and neither can our own backend. The 80/20
 split is a number the vault enforces, not a promise the server makes.
 
 [See the transaction.](https://explorer.solana.com/tx/5SdHzdvfMh8Y666LsvEwxT9za8ukGF1i2KFfKut14HjB9Tkj2bjfkcY54w7TnCy1DTDbCfwfherZQ74hja9bQgoe?cluster=devnet)
+
+Every completed epoch of the appchain (16 blocks) has its Merkle root signed by
+a notary key that does nothing else and holds no funds. The roots and their
+signatures are public at
+[`/api/anchor/roots`](https://www.faucetchain.com.br/api/anchor/roots); each
+one signs `FaucetChain-EpochRoot|7777|<epochId>|<startHeight>|<endHeight>|<leafCount>|<root>`,
+and every signature should recover to the address above.
+`python verify_chain.py https://www.faucetchain.com.br` recomputes each root
+from the blocks, checks that each signature recovers to this address (not to
+whatever signer the server reports; `FAUCETCHAIN_NOTARY` sets it for another
+hub), and runs the rest of the audit, with no access to our server beyond its
+public endpoints.
 
 ### The integration, stated plainly
 

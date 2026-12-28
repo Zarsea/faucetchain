@@ -23,6 +23,7 @@ Verificações:
 Dependências do auditor: requests, eth-account, eth-hash, e reconcile.py ao lado
 """
 
+import os
 import sys
 import json
 import hashlib
@@ -125,6 +126,18 @@ def load_export(source):
         return json.load(f)
 
 
+# O notario publicado no README. O campo "signer" vem do proprio servidor, e
+# conferir a assinatura contra ele so prova que alguem assinou: um servidor
+# desonesto assinaria com outra chave e diria que e ela. Contra o site de
+# producao a chave esperada e esta; para outro hub, FAUCETCHAIN_NOTARY.
+PUBLISHED_NOTARY = "0xf3f4818ed851a6df8f3323b7b789350386771f3a"
+
+
+def expected_notary(source: str):
+    pinned = os.getenv("FAUCETCHAIN_NOTARY") or (PUBLISHED_NOTARY if "faucetchain.com.br" in source else None)
+    return pinned.lower() if pinned else None
+
+
 def main():
     source = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000"
     data = load_export(source)
@@ -135,6 +148,7 @@ def main():
     mining = data["mining_rewards"]
     staking = data.get("staking_rewards", [])  # exports antigos não traziam
     roots = data.get("epoch_roots", [])
+    notary = expected_notary(source)
 
     print(f"Auditando cadeia {meta['chainId']} — tip: bloco {meta['tipHeight']}, "
           f"{len(blocks)} blocos, {len(txs)} txs\n")
@@ -203,12 +217,13 @@ def main():
             signer = Account.recover_message(encode_defunct(text=msg), signature=r["signature"]).lower()
         except Exception:
             signer = None
-        if recomputed == r["root"] and signer == r.get("signer"):
+        if recomputed == r["root"] and signer == (notary or r.get("signer")):
             verified_roots += 1
         else:
             bad_roots.append(r["epoch_id"])
     check("6. roots de epoch: merkle + assinatura do notário", not bad_roots,
-          f"{verified_roots} root(s) verificados" + (f" — inválidos: {bad_roots}" if bad_roots else ""))
+          f"{verified_roots} root(s) verificados" + (f", notário {notary}" if notary else "")
+          + (f" — inválidos: {bad_roots}" if bad_roots else ""))
 
     # ── 7. Conferência A: as tabelas contra as linhas seladas ────────────
     # As recompensas antigas sem transação ficam presas pelo CHECKPOINT, se o
