@@ -45,6 +45,8 @@ jobs:
         run: python tests/test_epoch_root_keeps_signature.py
       - name: the settlement demo's click is one the server accepts
         run: python tests/test_demo_click.py
+      - name: the daily batch pays only campaigns with someone at the minimum
+        run: python tests/test_daily_batches.py
 
       - name: The site route serves nothing outside dist/
         run: python tests/test_spa_path_traversal.py
