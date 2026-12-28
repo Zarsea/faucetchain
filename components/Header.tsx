@@ -5,7 +5,7 @@ import { FaucetChainSolanaMarkSmall, WalletIcon, XMarkIcon, GlobeAltIcon, CubeIc
 import { useLanguage } from './LanguageContext';
 import { useAuth } from './AuthContext';
 import { API_BASE_URL } from '../apiConfig';
-import { solanaProvider, encodeSignature, isMobileBrowser, phantomBrowseLink } from '../utils/solanaWallet';
+import { solanaProvider, solanaWallets, chooseSolanaWallet, onSolanaWalletsChange, encodeSignature, isMobileBrowser, phantomBrowseLink, type SolanaWalletOption } from '../utils/solanaWallet';
 import { walletProofMessage } from '../utils/actionMessage';
 import { WalletButton } from './WalletPanel';
 
@@ -49,6 +49,15 @@ export const Header: React.FC<{ onNavigate?: (aba: string) => void; onOpenDapps?
     }, []);
     // Telefone sem provider injetado: nao e erro, e navegador errado.
     const [precisaDoPhantom, setPrecisaDoPhantom] = useState(false);
+    // Every Solana wallet the browser offers (Phantom, MetaMask, Solflare...),
+    // one button each. A wallet extension can announce itself after the page
+    // loads, so the list follows it.
+    const [carteiras, setCarteiras] = useState<SolanaWalletOption[]>([]);
+    useEffect(() => {
+        const atualizar = () => setCarteiras(solanaWallets());
+        atualizar();
+        return onSolanaWalletsChange(atualizar);
+    }, []);
     const [authModalView, setAuthModalView] = useState<'MAIN' | 'EMAIL'>('MAIN');
     const [emailInput, setEmailInput] = useState('');
     const [passwordInput, setPasswordInput] = useState('');
@@ -136,9 +145,11 @@ export const Header: React.FC<{ onNavigate?: (aba: string) => void; onOpenDapps?
     // The sentence signed here is the one that already links a wallet, unchanged.
     // It names the account and the wallet, and since the account comes from the
     // wallet, signing it says exactly what is about to happen.
-    const handleSolanaConnect = async () => {
+    const handleSolanaConnect = async (nome?: string) => {
         setAuthError('');
         setPrecisaDoPhantom(false);
+        // The choice is remembered, so payouts and the vault ask the same wallet.
+        if (nome) chooseSolanaWallet(nome);
         const wallet = solanaProvider();
         if (!wallet) {
             // Num telefone isto nao e falta de instalacao, e o navegador
@@ -333,14 +344,28 @@ export const Header: React.FC<{ onNavigate?: (aba: string) => void; onOpenDapps?
                                         </a>
                                     </div>
                                 )}
-                                <button
-                                    onClick={handleSolanaConnect}
-                                    disabled={isWalletLoading}
-                                    className="w-full flex items-center justify-center gap-4 bg-brand-surface border border-brand-accent/40 p-4 rounded-2xl font-bold text-white hover:border-brand-accent transition-all disabled:opacity-40"
-                                >
-                                    <FaucetChainSolanaMarkSmall className="w-5 h-5" />
-                                    {isWalletLoading ? t('auth.walletWaiting') : t('auth.solana')}
-                                </button>
+                                {carteiras.length === 0 ? (
+                                    <button
+                                        onClick={() => handleSolanaConnect()}
+                                        disabled={isWalletLoading}
+                                        className="w-full flex items-center justify-center gap-4 bg-brand-surface border border-brand-accent/40 p-4 rounded-2xl font-bold text-white hover:border-brand-accent transition-all disabled:opacity-40"
+                                    >
+                                        <FaucetChainSolanaMarkSmall className="w-5 h-5" />
+                                        {isWalletLoading ? t('auth.walletWaiting') : t('auth.solana')}
+                                    </button>
+                                ) : carteiras.map(c => (
+                                    <button
+                                        key={c.name}
+                                        onClick={() => handleSolanaConnect(c.name)}
+                                        disabled={isWalletLoading}
+                                        className="w-full flex items-center justify-center gap-4 bg-brand-surface border border-brand-accent/40 p-4 rounded-2xl font-bold text-white hover:border-brand-accent transition-all disabled:opacity-40"
+                                    >
+                                        {c.icon
+                                            ? <img src={c.icon} alt="" className="w-5 h-5 rounded" />
+                                            : <FaucetChainSolanaMarkSmall className="w-5 h-5" />}
+                                        {isWalletLoading ? t('auth.walletWaiting') : `${t('auth.signInWith')} ${c.name}`}
+                                    </button>
+                                ))}
                                 {/* Navegacao de pagina inteira, de proposito: o
                                     popup do Google exigiria o script dele aqui
                                     dentro e connect-src aberto, e e connect-src
