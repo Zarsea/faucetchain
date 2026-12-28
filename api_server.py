@@ -8538,6 +8538,204 @@ async def register_own_campaign(req: FaucetCampaignRequest, x_session_token: Opt
             "mint": campanha["mint"], "faucet": faucet, "name": nome}
 
 
+CAMPAIGN_PREPARE_HOURLY_PER_IP = int(os.getenv("CAMPAIGN_PREPARE_HOURLY_PER_IP", "30"))
+
+
+def _sponsor_da_torneira(faucet: str) -> str:
+    """A carteira Solana vinculada a torneira, que e quem patrocina a campanha dela."""
+    conn = get_db_connection()
+    try:
+        if not conn.execute("SELECT 1 FROM faucet_registry WHERE wallet_address = ?", (faucet,)).fetchone():
+            raise HTTPException(status_code=404, detail="Faucet not registered")
+        link = conn.execute("SELECT solana_address FROM solana_links WHERE user_address = ?", (faucet,)).fetchone()
+    finally:
+        conn.close()
+    if not link:
+        raise HTTPException(status_code=400,
+                            detail="Link this faucet's Solana wallet first (/api/solana/link); "
+                                   "the vault is opened and funded by that wallet")
+    return link["solana_address"]
+
+
+@app.get("/api/faucethub/campaign/prepare")
+async def prepare_own_campaign(request: Request, wallet_address: str, mint: str, amount: int,
+                               monthly_cap: int = 0, campaign_id: Optional[int] = None):
+    """The transaction that opens and funds a faucet's own vault, or only funds it -- unsigned.
+
+    Without campaign_id it opens a new campaign and funds it; with one, it adds
+    to that campaign's vault. The faucet's linked Solana wallet signs it and pays
+    the fee in the browser. This server signs nothing and moves nothing: the
+    transaction only spends from the wallet that signs it, into a vault only that
+    wallet's campaign can pay from. After it lands, POST /api/faucethub/campaign
+    registers the campaign and POST /api/faucethub/campaign/{id}/budget sets its pace.
+    """
+    import base64
+    import solana_settlement as chain
+    from solders.hash import Hash
+    from solders.message import Message
+    from solders.pubkey import Pubkey
+    from solders.transaction import Transaction
+
+    if not within_rate("campaign-prepare", request.client.host, CAMPAIGN_PREPARE_HOURLY_PER_IP):
+        raise HTTPException(status_code=429, detail="Too many vault transactions prepared from here this hour.")
+    try:
+        faucet = normalize_address(wallet_address)
+        mint_pk = Pubkey.from_string(mint.strip())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="amount must be positive, in the token's base units")
+    sponsor = _sponsor_da_torneira(faucet)
+    sponsor_pk = Pubkey.from_string(sponsor)
+    abre = campaign_id is None
+
+    conn = get_db_connection()
+    try:
+        if abre:
+            operador = (os.getenv("SOLANA_OPERATOR_PUBKEY") or "").strip()
+            if not operador:
+                raise HTTPException(status_code=503,
+                                    detail="Opening a vault is closed: this server has no publishing key configured")
+            if monthly_cap <= 0:
+                raise HTTPException(status_code=400, detail="monthly_cap must be positive to open a vault")
+            # O id so precisa ser unico aqui: na Solana ele ja e unico por patrocinador.
+            campaign_id = int(_time.time())
+            while conn.execute("SELECT 1 FROM settlement_campaigns WHERE campaign_id = ?", (campaign_id,)).fetchone():
+                campaign_id += 1
+        else:
+            row = conn.execute("SELECT sponsor, mint FROM settlement_campaigns WHERE campaign_id = ?",
+                               (campaign_id,)).fetchone()
+            if not row or row["sponsor"] != sponsor:
+                raise HTTPException(status_code=404,
+                                    detail=f"Campaign {campaign_id} is not this faucet's campaign")
+            if row["mint"] != str(mint_pk):
+                raise HTTPException(status_code=400, detail=f"Campaign {campaign_id} pays in {row['mint']}")
+    finally:
+        conn.close()
+
+    conferir_mint_na_cadeia(str(mint_pk))
+    rpc_url = chain.default_rpc_url()
+    source = chain.associated_token_address(sponsor_pk, mint_pk)
+    try:
+        held = chain.token_balance(rpc_url, source)
+    except chain.ChainError:
+        held = 0  # a conta de token nao existe: a carteira nunca teve este token
+    if held < amount:
+        raise HTTPException(status_code=400,
+                            detail=f"The wallet {sponsor} holds {held} of this token in base units; "
+                                   f"the deposit is {amount}")
+
+    idl = chain.load_idl()
+    pid = chain.program_id(idl)
+    instructions = []
+    period_cap = 0
+    if abre:
+        # O teto na Solana e o limite de estrago de uma chave de publicacao
+        # roubada, nao a politica. Ele tem de ficar acima do teto mensal do
+        # servidor, ou raiz honesta e recusada. Duas vezes o mes cobre um
+        # periodo de 30 dias que pega o fim de um mes e o comeco do outro.
+        # ponytail: a sobra de um mes parado pode passar disso; se uma raiz for
+        # recusada por period_cap, subir este fator ou abrir sem teto (0).
+        period_cap = 2 * monthly_cap
+        instructions.append(chain.create_campaign(idl, sponsor_pk, mint_pk, campaign_id,
+                                                  Pubkey.from_string(operador), period_cap,
+                                                  chain.PERIOD_30_DAYS))
+    instructions.append(chain.fund_campaign(idl, sponsor_pk, mint_pk, source, campaign_id, amount))
+    blockhash = _rpc_or_503(chain, "getLatestBlockhash", [{"commitment": "finalized"}])["value"]["blockhash"]
+    message = Message.new_with_blockhash(instructions, sponsor_pk, Hash.from_string(blockhash))
+    return {
+        "transaction": base64.b64encode(bytes(Transaction.new_unsigned(message))).decode(),
+        "campaign_id": campaign_id,
+        "opens": abre,
+        "sponsor": sponsor,
+        "mint": str(mint_pk),
+        "amount": amount,
+        "period_cap": period_cap,
+        "vault": str(chain.vault_pda(pid, chain.campaign_pda(pid, sponsor_pk, campaign_id))),
+    }
+
+
+class FaucetBudgetRequest(BaseModel):
+    wallet_address: str
+    monthly_cap: int
+    signature: Optional[str] = None
+    sig_timestamp: Optional[int] = None
+
+
+def _gravar_orcamento(conn, campaign_id, total_budget, monthly_cap, funding, ends_at):
+    # O que ja foi gasto fica: mudar o orcamento nao devolve o que foi prometido.
+    conn.execute(
+        "INSERT INTO campaign_budget (campaign_id, total_budget, monthly_cap, month_key, funding, ends_at) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(campaign_id) DO UPDATE SET total_budget = excluded.total_budget, "
+        "monthly_cap = excluded.monthly_cap, funding = excluded.funding, ends_at = excluded.ends_at",
+        (campaign_id, total_budget, monthly_cap, _month_key(int(_time.time())), funding, ends_at),
+    )
+
+
+@app.post("/api/faucethub/campaign/{campaign_id}/budget")
+async def set_own_campaign_budget(campaign_id: int, req: FaucetBudgetRequest,
+                                  x_session_token: Optional[str] = Header(None)):
+    """A faucet sets the monthly pace of its own campaign; the total is read on Solana.
+
+    The total budget is what the vault holds plus what it already paid out, so
+    the server can never promise more than the vault can pay -- whatever the
+    faucet types. Calling it again after a top-up raises the total with the vault.
+    """
+    import solana_settlement as chain
+    from solders.pubkey import Pubkey
+
+    try:
+        faucet = normalize_address(req.wallet_address)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if req.monthly_cap <= 0:
+        raise HTTPException(status_code=400, detail="monthly_cap must be positive, in the token's base units")
+    sponsor = _sponsor_da_torneira(faucet)
+
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT sponsor FROM settlement_campaigns WHERE campaign_id = ?",
+                           (campaign_id,)).fetchone()
+        enrolled = conn.execute("SELECT 1 FROM campaign_faucets WHERE campaign_id = ? AND faucet_wallet = ?",
+                                (campaign_id, faucet)).fetchone()
+    finally:
+        conn.close()
+    if not row or row["sponsor"] != sponsor or not enrolled:
+        raise HTTPException(status_code=404, detail=f"Campaign {campaign_id} is not this faucet's campaign")
+
+    require_action_signature(
+        faucet,
+        settlement.faucet_budget_message(faucet, campaign_id, req.monthly_cap, CHAIN_ID, req.sig_timestamp or 0),
+        req.signature, req.sig_timestamp, x_session_token
+    )
+
+    rpc_url = chain.default_rpc_url()
+    try:
+        pid = chain.program_id(chain.load_idl())
+        campaign = chain.campaign_pda(pid, Pubkey.from_string(sponsor), campaign_id)
+        data = chain.fetch_accounts(rpc_url, [campaign])[0]
+        on_chain = chain.decode_campaign(data) if data else None
+        vault = chain.token_balance(rpc_url, chain.vault_pda(pid, campaign)) if on_chain else 0
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Could not read the vault on Solana: {e}")
+    if not on_chain:
+        raise HTTPException(status_code=404, detail=f"No campaign {campaign_id} opened by {sponsor} on Solana")
+    total = vault + on_chain["paid"]
+    if total <= 0:
+        raise HTTPException(status_code=400, detail="The vault is empty: fund it before setting a budget")
+    monthly = min(req.monthly_cap, total)
+
+    conn = get_db_connection()
+    try:
+        _gravar_orcamento(conn, campaign_id, total, monthly, "vault", None)
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "set", "campaign_id": campaign_id, "total_budget": total, "monthly_cap": monthly,
+            "vault": vault, "paid": on_chain["paid"]}
+
+
 class TokenRegisterRequest(BaseModel):
     mint: str
     cluster: str = "devnet"
@@ -10157,14 +10355,7 @@ async def set_campaign_budget(
         conn.close()
         raise HTTPException(status_code=404, detail="That campaign is not registered here")
 
-    c.execute(
-        "INSERT INTO campaign_budget (campaign_id, total_budget, monthly_cap, month_key, funding, ends_at) "
-        "VALUES (?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(campaign_id) DO UPDATE SET total_budget = excluded.total_budget, "
-        "monthly_cap = excluded.monthly_cap, funding = excluded.funding, ends_at = excluded.ends_at",
-        (campaign_id, req.total_budget, req.monthly_cap, _month_key(int(_time.time())),
-         req.funding, req.ends_at),
-    )
+    _gravar_orcamento(conn, campaign_id, req.total_budget, req.monthly_cap, req.funding, req.ends_at)
     conn.commit()
     conn.close()
     return {"status": "set", "campaign_id": campaign_id, "funding": req.funding}

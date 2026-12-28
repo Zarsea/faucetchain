@@ -260,6 +260,20 @@ def faucet_site_message(faucet, site_url, chain_id, ts) -> str:
     )
 
 
+def faucet_budget_message(faucet, campaign_id, monthly_cap, chain_id, ts) -> str:
+    # So o teto mensal vai na sentenca: o total nao e escolha de ninguem, e o
+    # que o cofre tem mais o que ja pagou, lido na Solana na hora.
+    return action_message(
+        "set your campaign's budget",
+        "Signing sets how much of your Solana campaign may be promised to your users "
+        "each month. The total is what the vault holds, read on Solana; the server "
+        "never promises more than that.",
+        [("Faucet", faucet), ("Campaign", str(campaign_id)), ("Monthly cap", str(monthly_cap))],
+        chain_id,
+        ts,
+    )
+
+
 def faucet_campaign_message(faucet, campaign_id, sponsor, chain_id, ts) -> str:
     # O patrocinador entra na sentenca: e ele que diz qual campanha da Solana
     # esta sendo reclamada, porque o id sozinho se repete entre patrocinadores.
@@ -478,6 +492,10 @@ def _self_check() -> None:
          "405ac59949e7d0ea876cb746ce6f63c75c1ea38514d9fa27578de75b182ceb8e"),
         (minigame_message, (FAUCET, 12),
          "596b137fcd238f1573e27a73f82008fa4253b3e25f316afd44399de82647f160"),
+        (faucet_budget_message, (FAUCET, 42, 5000000),
+         "3a1c1868ec162bc9ba06d04c03599e4dd71392c876db444b01325914c099bcfc"),
+        (faucet_campaign_message, (FAUCET, 42, "75vW4HnhtMVcLuHLh3Tm8S1BuFvLVBoLqYoRxQT3SDnE"),
+         "4f6edf2a17bffdf844aa2a84a24aada9b13cfb8657de8c714ec7c66ae71d853c"),
     ):
         text = builder(*args, "7777", 1789618329)
         got = hashlib.sha256(text.encode("utf-8")).hexdigest()

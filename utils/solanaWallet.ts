@@ -11,6 +11,9 @@ export interface SolanaProvider {
     // signal to ask properly.
     connect(options?: { onlyIfTrusted?: boolean }): Promise<{ publicKey: { toString(): string } }>;
     signTransaction(transaction: Transaction): Promise<Transaction>;
+    // Signs and sends through the wallet's own RPC. The faucet's vault screen
+    // uses it: the faucet pays its own fee, so no server needs to relay.
+    signAndSendTransaction?(transaction: Transaction): Promise<{ signature: string }>;
     signMessage(message: Uint8Array, display?: string): Promise<{ signature: Uint8Array }>;
 }
 

@@ -142,6 +142,26 @@ export const faucetSiteMessage = (faucet: string, siteUrl: string | null, ts: nu
         ts
     );
 
+export const faucetCampaignMessage = (faucet: string, campaignId: number, sponsor: string, ts: number): string =>
+    actionMessage(
+        "register your faucet's campaign",
+        'Signing lists this Solana campaign under your faucet. The server checks on ' +
+        'Solana that the campaign exists and was opened by the Solana wallet linked ' +
+        'to this faucet.',
+        [['Faucet', faucet], ['Campaign', campaignId], ['Sponsor', sponsor]],
+        ts
+    );
+
+export const faucetBudgetMessage = (faucet: string, campaignId: number, monthlyCap: number, ts: number): string =>
+    actionMessage(
+        "set your campaign's budget",
+        'Signing sets how much of your Solana campaign may be promised to your users ' +
+        'each month. The total is what the vault holds, read on Solana; the server ' +
+        'never promises more than that.',
+        [['Faucet', faucet], ['Campaign', campaignId], ['Monthly cap', monthlyCap]],
+        ts
+    );
+
 export const apiKeyRotateMessage = (faucet: string, ts: number): string =>
     actionMessage(
         'replace your API key',
