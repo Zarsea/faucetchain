@@ -81,33 +81,19 @@ def mark_published(api: str, token: str, batch_id: int, signature: str) -> None:
     response.raise_for_status()
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Publish a reward root on Solana")
-    parser.add_argument("--campaign", type=int, required=True, help="campaign_id on Solana")
-    parser.add_argument("--batch", type=int, required=True, help="batch_id from /api/solana/batch")
-    parser.add_argument("--dry-run", action="store_true", help="build and show, without sending")
-    args = parser.parse_args()
+def publish(api: str, rpc_url: str, operator, idl: dict, campaign_id: int, batch: dict,
+            sponsor: str, token: str = None, dry_run: bool = False):
+    """Publishes one closed batch and records the signature. Returns it, or None on a dry run.
 
-    api = os.getenv("FAUCETCHAIN_API", "http://localhost:8000").rstrip("/")
-    rpc_url = chain.default_rpc_url()
-    sponsor = os.getenv("SETTLEMENT_CAMPAIGN_SPONSOR")
-    if not sponsor:
-        raise SystemExit("SETTLEMENT_CAMPAIGN_SPONSOR is not set")
-    operator = chain.load_keypair(
-        os.getenv("SETTLEMENT_OPERATOR_KEYPAIR", "~/.config/solana/id.json")
-    )
-
-    idl = chain.load_idl()
-    batch = fetch_batch(api, args.campaign, args.batch)
-    if batch["published_signature"]:
-        raise SystemExit(f"Batch {args.batch} was already published in {batch['published_signature']}")
-
+    The daily job (daily_batches.py) calls this for every batch it closes; the
+    command line below is the same thing for one batch by hand.
+    """
     root = bytes.fromhex(batch["root"].removeprefix("0x"))
     instruction = chain.publish_root(
         idl,
         operator.pubkey(),
         Pubkey.from_string(sponsor),
-        args.campaign,
+        campaign_id,
         batch["root_index"],
         root,
         batch["total_amount"],
@@ -122,12 +108,12 @@ def main() -> None:
           f"total {batch['total_amount']} leaves {batch['leaf_count']}")
     # The leaves go on Solana with the root: the first eight in the same
     # transaction, any beyond that in memo-only transactions right after.
-    memos = chain.leaves_memos(args.campaign, batch["root_index"], fetch_leaves(api, batch))
+    memos = chain.leaves_memos(campaign_id, batch["root_index"], fetch_leaves(api, batch))
     for memo in memos:
         print(f"memo      {memo.data.decode()}")
-    if args.dry_run:
+    if dry_run:
         print(f"data      {instruction.data.hex()}")
-        return
+        return None
 
     signature = chain.send_and_confirm(rpc_url, [instruction, memos[0]], operator, [operator])
     print(f"published in {signature}")
@@ -136,13 +122,34 @@ def main() -> None:
     for memo in memos[1:]:
         print(f"leaves in {chain.send_and_confirm(rpc_url, [memo], operator, [operator])}")
 
-    token = os.getenv("SETTLEMENT_OPERATOR_TOKEN")
     if token:
-        mark_published(api, token, args.batch, signature)
+        mark_published(api, token, batch["batch_id"], signature)
         print("recorded on the batch")
     else:
         print("SETTLEMENT_OPERATOR_TOKEN is not set: signature not recorded on the appchain",
               file=sys.stderr)
+    return signature
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Publish a reward root on Solana")
+    parser.add_argument("--campaign", type=int, required=True, help="campaign_id on Solana")
+    parser.add_argument("--batch", type=int, required=True, help="batch_id from /api/solana/batch")
+    parser.add_argument("--dry-run", action="store_true", help="build and show, without sending")
+    args = parser.parse_args()
+
+    api = os.getenv("FAUCETCHAIN_API", "http://localhost:8000").rstrip("/")
+    sponsor = os.getenv("SETTLEMENT_CAMPAIGN_SPONSOR")
+    if not sponsor:
+        raise SystemExit("SETTLEMENT_CAMPAIGN_SPONSOR is not set")
+    operator = chain.load_keypair(
+        os.getenv("SETTLEMENT_OPERATOR_KEYPAIR", "~/.config/solana/id.json")
+    )
+    batch = fetch_batch(api, args.campaign, args.batch)
+    if batch["published_signature"]:
+        raise SystemExit(f"Batch {args.batch} was already published in {batch['published_signature']}")
+    publish(api, chain.default_rpc_url(), operator, chain.load_idl(), args.campaign, batch,
+            sponsor, os.getenv("SETTLEMENT_OPERATOR_TOKEN"), args.dry_run)
 
 
 if __name__ == "__main__":

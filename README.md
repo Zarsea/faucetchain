@@ -91,7 +91,8 @@ genesis distribution is still specification, not behaviour.
    linked user goes into one Merkle tree; the batch record keeps the root.
 5. The operator publishes the root on Solana (`python publish_root.py`). The
    program rejects it if the vault does not cover everything already promised
-   and not yet withdrawn.
+   and not yet withdrawn. `python daily_batches.py`, run once a day, does steps
+   4 and 5 for every campaign with someone at its minimum withdrawal.
 6. The user reads their proof (`GET /api/solana/proof/{address}`) and calls
    `claim_reward`. The leaf's bit is set in the root's bitmap, so the same
    reward cannot be withdrawn twice. The fee payer is a separate signer, so a
@@ -156,6 +157,7 @@ decision somebody made in a diff rather than an oversight nobody noticed.
 | `faucetpay.py` | Identity against FaucetPay. Moves no money |
 | `social_auth.py` | Signing in through a platform, proved rather than announced |
 | `publish_root.py` | Publishes a closed batch's root on Solana |
+| `daily_batches.py` | The daily job: closes and publishes every campaign with someone to pay |
 | `solana_settlement.py` | Instruction encoders and RPC, keyed off the built IDL |
 | `faucetchain/` | Anchor workspace with the settlement program |
 | `components/`, `services/`, `utils/` | React explorer and faucet front end |
