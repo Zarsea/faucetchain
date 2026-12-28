@@ -41,6 +41,8 @@ jobs:
         run: python tests/test_seal_demo_claims.py
       - name: a faucet registers its own Solana campaign, checked on chain
         run: python tests/test_faucet_own_campaign.py
+      - name: a faucet opens and funds its own vault, and the budget is read from it
+        run: python tests/test_faucet_vault.py
       - name: reading an epoch root keeps the notary's signature
         run: python tests/test_epoch_root_keeps_signature.py
       - name: the settlement demo's click is one the server accepts

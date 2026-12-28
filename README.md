@@ -76,14 +76,20 @@ one is distribution by this project.
 
 ### What is deliberately not done
 
-Devnet, a test treasury key, small volume, and no revenue. Campaign budgets are
-funded by hand rather than self-service. The supply cap is fixed in code, but
+Devnet, a test treasury key, small volume, and no revenue. A faucet can open and
+fund its own vault, but the route stays closed until the server has its own
+publishing key (`SOLANA_OPERATOR_PUBKEY`); until then campaigns are funded by hand. The supply cap is fixed in code, but
 genesis distribution is still specification, not behaviour.
 
 ## How a payout happens
 
 1. A partner opens a campaign and funds its vault (`create_campaign`,
-   `fund_campaign`).
+   `fund_campaign`). A partner faucet can do this itself from the FaucetHub
+   page: the server builds the unsigned transaction
+   (`GET /api/faucethub/campaign/prepare`), the faucet's own Solana wallet signs
+   and pays the fee, and the faucet sets a monthly cap
+   (`POST /api/faucethub/campaign/{id}/budget`). The total is what the vault
+   holds plus what it already paid, read on Solana, never a typed number.
 2. Users earn on the appchain: claims, missions, faucet micro-claims.
 3. A user links the Solana wallet that will receive the payout, signing the
    link with their FaucetChain key (`POST /api/solana/link`).

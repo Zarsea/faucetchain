@@ -113,6 +113,14 @@ CASES = {
         settlement.minigame_message(USER, 12, "7777", TS_FIXED),
         f"minigameMessage({USER!r}, 12, {TS_FIXED})",
     ),
+    "faucetCampaign": (
+        settlement.faucet_campaign_message(FAUCET, 42, WALLET, "7777", TS_FIXED),
+        f"faucetCampaignMessage({FAUCET!r}, 42, {WALLET!r}, {TS_FIXED})",
+    ),
+    "faucetBudget": (
+        settlement.faucet_budget_message(FAUCET, 42, 5000000, "7777", TS_FIXED),
+        f"faucetBudgetMessage({FAUCET!r}, 42, 5000000, {TS_FIXED})",
+    ),
     "stake": (
         settlement.stake_message(USER, 1.5, "GOLD", "7777", TS_FIXED),
         f"stakeMessage({USER!r}, 1.5, 'GOLD', {TS_FIXED})",

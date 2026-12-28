@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { API_BASE_URL } from '../apiConfig';
 import { useAuth, sessionHeaders } from './AuthContext';
 import { signAction } from '../utils/actionSignature';import { withdrawMessage, depositMessage, apiKeyRotateMessage, reserveDeclareMessage, faucetRegisterMessage, faucetSiteMessage } from '../utils/actionMessage';
+import FaucetVault from './FaucetVault';
 import { dataHoraLocal, dataLocal, numeroLocal, useLanguage } from './LanguageContext';
 import {
     ArrowPathIcon, BoltIcon, ChartBarIcon, CheckCircleIcon, CodeBracketIcon, FaucetChainLogoIcon,
@@ -641,10 +642,11 @@ const formataCobertura = (c: number): string =>
                                                         </a>
                                                     )}
                                                 </div>
-                                                <p className="text-brand-muted text-[11px] mt-0.5">
+                                                <p className={`text-[11px] mt-0.5 ${f.coverage !== null && f.coverage < 1 ? 'text-brand-warn' : 'text-brand-muted'}`}>
                                                     {f.coverage === null
                                                         ? 'nothing owed yet'
                                                         : `owes ${numeroLocal(f.owed, {maximumFractionDigits: 2})} · ${formataCobertura(f.coverage)} covered`}
+                                                    {f.coverage !== null && f.coverage < 1 && ` · ${tri('short of escrow', 'falta caução', 'falta garantía')}`}
                                                 </p>
                                             </div>
                                         </div>
@@ -885,6 +887,7 @@ const formataCobertura = (c: number): string =>
                                                 ) : (
                                                     <p className={`text-[11px] font-medium mt-0.5 ${faucet.coverage >= 1 ? 'text-brand-success' : 'text-brand-warn'}`}>
                                                         owes {numeroLocal(faucet.owed, {maximumFractionDigits: 2})} · {formataCobertura(faucet.coverage)} escrowed
+                                                        {faucet.coverage < 1 && ` · ${tri('short of escrow', 'falta caução', 'falta garantía')}`}
                                                     </p>
                                                 )}
                                                 <CoverageBar coverage={faucet.coverage} className="mt-1.5 ml-auto" />
@@ -1161,14 +1164,19 @@ const formataCobertura = (c: number): string =>
                                             {reserveError && <p className="text-red-300 text-xs mt-2">{reserveError}</p>}
                                             <p className="text-brand-muted text-[11px] mt-3 leading-relaxed">
                                                 {tri(
-                                                    'The escrowed amount leaves your balance and shows on your dashboard as unavailable. What does not exist yet: faucet reputation, and any warning to a user when the escrow does not cover what they are owed.',
-                                                    'O valor em caução sai do seu saldo e aparece no seu painel como indisponível. O que ainda não existe: reputação de torneira, e qualquer aviso ao usuário quando a caução não cobre o que ele tem a receber.',
-                                                    'El monto en garantía sale de su saldo y aparece en su panel como no disponible. Lo que todavía no existe: reputación de grifo, y cualquier aviso al usuario cuando la garantía no cubre lo que tiene por cobrar.')}
+                                                    'The escrowed amount leaves your balance and shows on your dashboard as unavailable. When the escrow does not cover what you owe, your users see it next to their balance and in the faucet list. What does not exist yet: faucet reputation.',
+                                                    'O valor em caução sai do seu saldo e aparece no seu painel como indisponível. Quando a caução não cobre o que você deve, seus usuários veem isso ao lado do saldo deles e na lista de torneiras. O que ainda não existe: reputação de torneira.',
+                                                    'El monto en garantía sale de su saldo y aparece en su panel como no disponible. Cuando la garantía no cubre lo que usted debe, sus usuarios lo ven junto a su saldo y en la lista de grifos. Lo que todavía no existe: reputación de grifo.')}
                                             </p>
                                         </div>
                                     </section>
                                 );
                             })()}
+
+                            {eu && faucets.some(f => f.wallet_address.toLowerCase() === eu) && (
+                                <FaucetVault faucet={eu} authMethod={authMethod}
+                                    classes={{ panel, panelHead, h2, label, well, btnGhost, btnPrimary, field }} />
+                            )}
 
                             {/* Proof of Reserve */}
                             <section className={panel}>
@@ -1373,6 +1381,20 @@ const formataCobertura = (c: number): string =>
                                                     <div className="min-w-0">
                                                         <h4 className="font-semibold text-brand-secondary text-sm truncate">{entry.faucet_name}</h4>
                                                         <p className="text-brand-muted text-[11px] font-mono">{entry.claim_count} claims | withdrawn: {numeroLocal(entry.total_withdrawn)}</p>
+                                                        {(() => {
+                                                            // O aviso que o cartao de caucao prometia: quem tem a
+                                                            // receber de uma torneira descoberta fica sabendo aqui,
+                                                            // antes de pedir o saque, e nao depois.
+                                                            const c = faucets.find(f => f.wallet_address.toLowerCase() === entry.faucet_wallet.toLowerCase())?.coverage;
+                                                            return c != null && c < 1 && entry.virtual_balance > 0 ? (
+                                                                <p className="text-brand-warn text-[11px] mt-0.5">
+                                                                    {tri(
+                                                                        `This faucet's escrow covers ${formataCobertura(c)} of what it owes. The rest depends on its free balance when you withdraw.`,
+                                                                        `A caução desta torneira cobre ${formataCobertura(c)} do que ela deve. O resto depende do saldo livre dela quando você sacar.`,
+                                                                        `La garantía de este grifo cubre ${formataCobertura(c)} de lo que debe. El resto depende de su saldo libre cuando retire.`)}
+                                                                </p>
+                                                            ) : null;
+                                                        })()}
                                                     </div>
                                                 </div>
                                                 <div className="flex flex-wrap items-center gap-3 ml-auto">
