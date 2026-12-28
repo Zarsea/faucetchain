@@ -5,7 +5,8 @@ daily_batches.run() against the local API, with a stand-in for Solana:
 - a campaign with only users under the minimum gets no batch (no rent spent);
 - a batch that fails to publish blocks that campaign the next run until it
   goes out, oldest first, because root indexes are sequential on Solana;
-- a second run with nothing new closes nothing.
+- a second run with nothing new closes nothing;
+- a campaign another key operates is left alone: no batch closed, none published.
 
     .venv/Scripts/python.exe tests/test_daily_batches.py
 """
@@ -98,4 +99,23 @@ with TestClient(api_server.app) as client:
     assert len(publicados) == 2, "PAGA has nothing new; ABAIXO is still under the minimum"
     assert all(b["published_signature"] for c in (PAGA, TRAVADA) for b in lotes(c))
 
-print("daily batches: only campaigns with someone to pay, stuck batches first")
+    # Another key operates OUTRA: this run closes nothing there, even with someone to pay.
+    OUTRA = 104
+    conn = api_server.get_db_connection()
+    api_server._gravar_campanha(conn, OUTRA, "11111111111111111111111111111111", SOL[0], None)
+    conn.execute("UPDATE settlement_campaigns SET min_withdraw = 100 WHERE campaign_id = ?", (OUTRA,))
+    conn.execute("INSERT INTO settlement_rewards (campaign_id, user_address, amount, created_at) "
+                 "VALUES (?, ?, ?, ?)", (OUTRA, "0x" + "1".rjust(40, "0"), 500, agora))
+    conn.commit()
+    conn.close()
+    publicados.clear()
+    problemas = daily_batches.run(api, "op", publicar, owns=lambda cid: cid != OUTRA)
+    assert problemas == [] and lotes(OUTRA) == [] and publicados == [], (problemas, publicados)
+
+    def nao_le(cid):
+        raise RuntimeError("rpc down")
+    problemas = daily_batches.run(api, "op", publicar, owns=nao_le)
+    assert problemas and all("could not read its operator" in p for p in problemas), problemas
+    assert lotes(OUTRA) == [], "an unreadable operator closes nothing"
+
+print("daily batches: only campaigns with someone to pay, stuck batches first, own campaigns only")
