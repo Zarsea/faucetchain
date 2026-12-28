@@ -1,4 +1,4 @@
-import { PublicKey, type Transaction } from '@solana/web3.js';
+import { PublicKey, Transaction } from '@solana/web3.js';
 import { keccak256 } from 'ethers';
 
 // Phantom and Solflare both inject a provider that speaks this much. The type
@@ -13,7 +13,7 @@ export interface SolanaProvider {
     signTransaction(transaction: Transaction): Promise<Transaction>;
     // Signs and sends through the wallet's own RPC. The faucet's vault screen
     // uses it: the faucet pays its own fee, so no server needs to relay.
-    signAndSendTransaction?(transaction: Transaction): Promise<{ signature: string }>;
+    signAndSendTransaction?(transaction: Transaction): Promise<unknown>;
     signMessage(message: Uint8Array, display?: string): Promise<{ signature: Uint8Array }>;
 }
 
@@ -24,8 +24,115 @@ declare global {
     }
 }
 
+// ── Wallet Standard ──────────────────────────────────────────────────────
+// MetaMask (and Backpack, and others) offer Solana accounts without injecting
+// window.solana: they announce themselves through the Wallet Standard, two
+// window events. The page says it is ready; each wallet calls register(). Only
+// the shapes this site uses are typed here, so no library is needed.
+
+interface StandardAccount { address: string }
+interface StandardWallet {
+    name: string;
+    icon: string;
+    chains: readonly string[];
+    accounts: readonly StandardAccount[];
+    features: Record<string, any>;  // eslint-disable-line @typescript-eslint/no-explicit-any
+}
+
+export interface SolanaWalletOption { name: string; icon: string | null; provider: SolanaProvider }
+
+// The demo runs on devnet; a mainnet deployment changes this one string.
+const CHAIN = 'solana:devnet';
+const standard: StandardWallet[] = [];
+const listeners = new Set<() => void>();
+
+function register(...wallets: StandardWallet[]) {
+    for (const w of wallets) {
+        const solana = w.chains.some(c => c.startsWith('solana:'));
+        if (solana && w.features['standard:connect'] && w.features['solana:signMessage']
+            && !standard.some(x => x.name === w.name)) standard.push(w);
+    }
+    listeners.forEach(fn => fn());
+    return () => {};
+}
+
+if (typeof window !== 'undefined') {
+    const api = { register };
+    window.addEventListener('wallet-standard:register-wallet',
+        (e) => (e as CustomEvent<(a: typeof api) => void>).detail(api));
+    window.dispatchEvent(new CustomEvent('wallet-standard:app-ready', { detail: api }));
+}
+
+/** Calls `fn` whenever a wallet announces itself late. Returns the unsubscribe. */
+export function onSolanaWalletsChange(fn: () => void): () => void {
+    listeners.add(fn);
+    return () => { listeners.delete(fn); };
+}
+
+// Speaks SolanaProvider on top of a Wallet Standard wallet, so the screens that
+// already talk to Phantom need no second code path.
+function adapt(w: StandardWallet): SolanaProvider {
+    const account = () => {
+        const a = w.accounts[0];
+        if (!a) throw new Error(`${w.name}: no Solana account connected`);
+        return a;
+    };
+    const bytes = (tx: Transaction) => tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+    return {
+        get publicKey() { return w.accounts[0] ? { toString: () => w.accounts[0].address } : undefined; },
+        async connect(options) {
+            const { accounts } = await w.features['standard:connect'].connect({ silent: !!options?.onlyIfTrusted });
+            const a = accounts?.[0] ?? w.accounts[0];
+            if (!a) throw new Error(`${w.name}: not connected`);
+            return { publicKey: { toString: () => a.address } };
+        },
+        async signMessage(message) {
+            const [out] = await w.features['solana:signMessage'].signMessage({ account: account(), message });
+            return { signature: out.signature };
+        },
+        async signTransaction(tx) {
+            const f = w.features['solana:signTransaction'];
+            if (!f) throw new Error(`${w.name} cannot sign transactions`);
+            const [out] = await f.signTransaction({ account: account(), transaction: bytes(tx), chain: CHAIN });
+            return Transaction.from(out.signedTransaction);
+        },
+        signAndSendTransaction: w.features['solana:signAndSendTransaction']
+            ? (tx) => w.features['solana:signAndSendTransaction'].signAndSendTransaction(
+                { account: account(), transaction: bytes(tx), chain: CHAIN })
+            : undefined,
+    };
+}
+
+/**
+ * Every Solana wallet this browser offers, one entry each. Phantom and Solflare
+ * keep their injected provider, the one every screen was tested with; the rest
+ * come from the Wallet Standard.
+ */
+export function solanaWallets(): SolanaWalletOption[] {
+    const list: SolanaWalletOption[] = [];
+    if (window.solana?.isPhantom) list.push({ name: 'Phantom', icon: null, provider: window.solana });
+    if (window.solflare) list.push({ name: 'Solflare', icon: null, provider: window.solflare });
+    for (const w of standard) {
+        const known = list.find(o => o.name === w.name);
+        if (known) known.icon = w.icon;
+        else list.push({ name: w.name, icon: w.icon, provider: adapt(w) });
+    }
+    return list;
+}
+
+// The wallet chosen at sign-in, so payouts and the vault ask the same one.
+const ESCOLHA = 'faucetchain.solanaWallet';
+
+export function chooseSolanaWallet(name: string): void {
+    try { localStorage.setItem(ESCOLHA, name); } catch { /* storage blocked: falls back below */ }
+}
+
 export function solanaProvider(): SolanaProvider | null {
-    return window.solana ?? window.solflare ?? null;
+    const all = solanaWallets();
+    let chosen: string | null = null;
+    try { chosen = localStorage.getItem(ESCOLHA); } catch { /* none */ }
+    return all.find(o => o.name === chosen)?.provider
+        ?? window.solana ?? window.solflare ?? all[0]?.provider ?? null;
 }
 
 /**
