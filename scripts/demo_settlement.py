@@ -27,6 +27,7 @@ Against devnet, pass --rpc and expect the airdrops to be rate limited.
 import argparse
 import base64
 import calendar
+import itertools
 import json
 import os
 import subprocess
@@ -40,6 +41,7 @@ if sys.platform == "win32":  # the demo gets screen-recorded; cp1252 mangles it
 import requests
 from eth_account import Account
 from eth_account.messages import encode_defunct
+from eth_utils import keccak
 from solders.instruction import AccountMeta, Instruction
 from solders.keypair import Keypair
 from solders.pubkey import Pubkey
@@ -162,6 +164,33 @@ def link_wallet(api: str, account, wallet: Keypair) -> None:
         timeout=30,
     )
     response.raise_for_status()
+
+
+def click(api: str, api_key: str, campaign_id: int, user: str) -> dict:
+    """One click on the partner faucet, paying this campaign and nothing else.
+
+    The server takes no click without a Proof of Claim (MICROCLAIM_REQUIRE_PROOF),
+    so the demo solves the challenge as a browser would. And it asks for the
+    campaign only: a click that also paid $CLAIM would need the faucet's escrow,
+    which a faucet born a second ago does not have, and is answered with 402.
+    """
+    challenge = requests.get(f"{api}/api/poc/challenge", timeout=30).json()
+    prefix = (f"FaucetChain-PoC|{challenge['chainId']}|{challenge['epochId']}|"
+              f"{challenge['parentHash']}|{user}|")
+    shift = 256 - challenge["difficultyBits"]
+    nonce = next(n for n in itertools.count()
+                 if int.from_bytes(keccak(text=prefix + str(n)), "big") >> shift == 0)
+    response = requests.post(
+        f"{api}/api/faucethub/microclaim",
+        # amount is required by the model and ignored when campaign_id is set.
+        json={"user_wallet": user, "campaign_id": campaign_id, "amount": 1.0, "poc_nonce": nonce,
+              "poc_epoch_id": challenge["epochId"], "poc_parent_hash": challenge["parentHash"]},
+        headers={"X-Api-Key": api_key},
+        timeout=30,
+    )
+    if response.status_code != 200:  # a refused click said why; KeyError did not
+        raise SystemExit(f"The click was refused ({response.status_code}): {response.text}")
+    return response.json()["campaigns"][0]
 
 
 def step(number: int, text: str) -> None:
@@ -338,12 +367,7 @@ def main() -> None:
 
     gross = to_users = 0
     for who, account in (("alice", alice_eth), ("bob", bob_eth)):
-        drip = requests.post(
-            f"{api}/api/faucethub/microclaim",
-            json={"user_wallet": account.address.lower(), "amount": 1.0},
-            headers={"X-Api-Key": api_key},
-            timeout=30,
-        ).json()["campaigns"][0]
+        drip = click(api, api_key, args.campaign_id, account.address.lower())
         gross += drip["amount"] + drip["treasury"]
         to_users += drip["amount"]
         print(f"    {who} clicked once and earned {drip['amount'] / UNIT:,.2f}"
