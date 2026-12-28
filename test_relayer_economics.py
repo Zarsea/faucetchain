@@ -45,9 +45,41 @@ def main() -> int:
     # --- a aritmetica que o endpoint usa --------------------------------
     assert api_server.SOLANA_LAMPORTS_PER_SIGNATURE == 5_000, (
         "a taxa por assinatura na Solana e fixa em 5.000 lamports")
-    assert api_server.TOKEN_ACCOUNT_RENT_LAMPORTS == RENT_REAL, (
-        "o rent configurado nao e o que a cadeia cobrou: %d contra %d"
-        % (api_server.TOKEN_ACCOUNT_RENT_LAMPORTS, RENT_REAL))
+
+    # --- o rent vem da rede, e a reserva so vale sem ela ----------------
+    import solana_settlement as chain
+    pedidos = []
+
+    def rede(valor):
+        def rpc(url, method, params):
+            if method != "getMinimumBalanceForRentExemption":
+                raise RuntimeError("sem rede no teste")
+            pedidos.append(params)
+            if valor is None:
+                raise RuntimeError("fora do ar")
+            return valor
+        return rpc
+
+    def vencer():
+        api_server._rent_lido["at"] -= api_server.RENT_CACHE_SECONDS + 1
+
+    chain.rpc = rede(None)
+    assert api_server._token_account_rent() == api_server.TOKEN_ACCOUNT_RENT_LAMPORTS, (
+        "sem rede e sem leitura anterior, vale a reserva")
+    chain.rpc = rede(203_928)
+    assert api_server._token_account_rent() == 203_928, "o preco e o da cadeia"
+    assert pedidos[-1] == [165], pedidos
+    lidos = len(pedidos)
+    chain.rpc = rede(RENT_REAL)
+    assert api_server._token_account_rent() == 203_928 and len(pedidos) == lidos, (
+        "dentro da hora nao pergunta de novo")
+    vencer()
+    assert api_server._token_account_rent() == RENT_REAL, "vencido, le de novo"
+    vencer()
+    chain.rpc = rede(None)
+    assert api_server._token_account_rent() == RENT_REAL, (
+        "rede fora: vale o ultimo lido, nao a reserva")
+    chain.rpc = rede(RENT_REAL)
 
     # O saque real fecha: duas assinaturas de taxa base, a prioridade que a
     # carteira escolheu, e o rent. Se esta soma nao bater, a medicao esta

@@ -150,6 +150,9 @@ jobs:
       - name: The dashboard numbers come from the block table
         run: python tests/test_network_metrics.py
 
+      - name: What the relayer's subsidy costs, with rent read from the network
+        run: python test_relayer_economics.py
+
       - name: A chart title names the bucket its own axis draws
         run: node test_bucket_legend.mjs
 
