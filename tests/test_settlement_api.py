@@ -1107,6 +1107,74 @@ def test_a_first_withdrawal_is_compressed_only_when_it_helps(client):
         chain.rpc, chain.fetch_accounts, srv.COMPRESSED_CLAIMS_ENABLED, srv.within_rate = saved
 
 
+def test_a_compressed_balance_is_shown_and_converted_only_for_its_owner(client):
+    """The owner's campaign tokens, nobody's junk, and never the provider's key."""
+    import solana_settlement as chain
+    from solders.transaction import Transaction
+
+    conn = srv.get_db_connection()
+    mint = conn.execute("SELECT mint FROM settlement_campaigns WHERE retired_at IS NULL").fetchone()[0]
+    conn.close()
+    owner, junk = str(KEY_A.pubkey()), str(Keypair.from_seed(bytes([99] * 32)).pubkey())
+
+    def item(n, amount, of=mint, **token):
+        return {"account": {"hash": f"h{n}", "leafIndex": n, "lamports": 0, "merkleContext": {
+                    "treeType": 3, "tree": "bmt4d3p1a4YQgk9PeZv5s4DBUmbF5NxqYpk9HGjQsd8",
+                    "queue": "oq4ypwvVGzCUMoiKKHWh4S1SgZJ9vCvKpcz6RT6A8dq"}},
+                "tokenData": {"mint": of, "owner": owner, "amount": amount, "delegate": None,
+                              "state": "initialized", **token}}
+
+    held = [item(n, n * 10) for n in range(1, 7)] + [
+        item(8, 999, state="frozen"), item(9, 999, delegate=junk), item(10, 999, of=junk)]
+
+    def rpc(url, method, params):
+        if method.startswith("getCompressed") or method == "getValidityProofV2":
+            assert url == srv.COMPRESSION_RPC_URL
+        if method == "getCompressedTokenBalancesByOwnerV2":
+            return {"value": {"items": [{"mint": m, "balance": 1} for m in (mint, junk)]}}
+        if method == "getCompressedTokenAccountsByOwnerV2":
+            return {"value": {"items": held}}
+        if method == "getValidityProofV2":
+            return {"value": {"compressedProof": None, "accounts": [
+                {"hash": h, "rootIndex": {"rootIndex": 0, "proveByIndex": True}} for h in params["hashes"]]}}
+        if method == "getLatestBlockhash":
+            return {"value": {"blockhash": "11111111111111111111111111111111"}}
+        if method == "getAccountInfo":
+            return {"value": None}
+        raise RuntimeError("no network in this test")
+
+    saved = (chain.rpc, srv.COMPRESSION_RPC_URL)
+    url, body = f"/api/solana/compressed/{owner}", {"wallet": owner, "mint": mint}
+    try:
+        assert client.get(url).json() == {"available": False, "tokens": []}, "off until configured"
+        assert client.post("/api/solana/compressed/prepare", json=body).status_code == 503
+
+        srv.COMPRESSION_RPC_URL, chain.rpc = "http://indexer.test/?api-key=SEGREDO", rpc
+        tokens = client.get(url).json()["tokens"]
+        assert [(t["mint"], t["amount"], t["convertible_now"]) for t in tokens] == [(mint, 210, 180)], tokens
+
+        r = client.post("/api/solana/compressed/prepare", json=body)
+        assert r.status_code == 200 and r.json()["amount"] == 180, r.text
+        assert r.json()["rent_lamports"] > 0
+        message = Transaction.from_bytes(base64.b64decode(r.json()["transaction"])).message
+        assert message.header.num_required_signatures == 1 and message.account_keys[0] == KEY_A.pubkey()
+        moved = message.instructions[1]
+        assert message.account_keys[moved.accounts[10]] == chain.associated_token_address(
+            KEY_A.pubkey(), chain.Pubkey.from_string(mint)), "it can only pay the owner's own account"
+
+        assert client.post("/api/solana/compressed/prepare",
+                           json={"wallet": owner, "mint": junk}).status_code == 404
+        assert client.get("/api/solana/compressed/nope").status_code == 400
+
+        def down(url, method, params):
+            raise RuntimeError(f"500 Server Error for url: {url}")
+        chain.rpc = down
+        for r in (client.get(url), client.post("/api/solana/compressed/prepare", json=body)):
+            assert r.status_code == 503 and "SEGREDO" not in r.text, r.text
+    finally:
+        chain.rpc, srv.COMPRESSION_RPC_URL = saved
+
+
 def test_zz_the_books_close_after_everything_above(client):
     """Run last, on purpose.
 

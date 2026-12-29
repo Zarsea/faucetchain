@@ -372,6 +372,84 @@ def create_token_pool(payer: Pubkey, mint: Pubkey) -> Instruction:
     )
 
 
+# Balances one conversion consumes. The proof circuit takes 1 to 4 leaves; a
+# wallet with more converts again.
+MAX_DECOMPRESS_INPUTS = 4
+
+
+def create_token_account(payer: Pubkey, owner: Pubkey, mint: Pubkey) -> Instruction:
+    """Opens the owner's token account, or does nothing if it is already open."""
+    return Instruction(ASSOCIATED_TOKEN_PROGRAM, bytes([1]), [
+        AccountMeta(payer, True, True),
+        AccountMeta(associated_token_address(owner, mint), False, True),
+        AccountMeta(owner, False, False),
+        AccountMeta(mint, False, False),
+        AccountMeta(SYSTEM_PROGRAM, False, False),
+        AccountMeta(TOKEN_PROGRAM, False, False),
+    ])
+
+
+def decompress(owner: Pubkey, mint: Pubkey, items: Sequence[dict], proof: dict) -> Instruction:
+    """Turns whole compressed balances into ordinary tokens of the same owner.
+
+    `items` are entries of the indexer's getCompressedTokenAccountsByOwnerV2 and
+    `proof` is the value of getValidityProofV2 for their hashes. The owner signs
+    and pays, and the destination is always the owner's own token account.
+    """
+    if not 1 <= len(items) <= MAX_DECOMPRESS_INPUTS:
+        raise ValueError(f"between 1 and {MAX_DECOMPRESS_INPUTS} balances per conversion")
+    roots = {a["hash"]: a["rootIndex"] for a in proof["accounts"]}
+    trees: List[Pubkey] = []
+
+    def index(address: str) -> bytes:
+        key = Pubkey.from_string(address)
+        if key not in trees:
+            trees.append(key)
+        return bytes([trees.index(key)])
+
+    total, inputs = 0, b""
+    for item in items:
+        account, token = item["account"], item["tokenData"]
+        if (token["owner"], token["mint"]) != (str(owner), str(mint)) or token.get("delegate"):
+            raise ValueError("a balance that is not this owner's to convert")
+        root, context = roots[account["hash"]], account["merkleContext"]
+        total += int(token["amount"])
+        inputs += (
+            int(token["amount"]).to_bytes(8, "little") + b"\0"          # no delegate
+            + index(context["tree"]) + index(context["queue"])
+            + int(account["leafIndex"]).to_bytes(4, "little")
+            + bytes([bool(root["proveByIndex"])])
+            + int(root["rootIndex"]).to_bytes(2, "little") + b"\0\0"    # no lamports, no tlv
+        )
+    compressed = proof["compressedProof"]
+    # Absent while every balance still waits in its tree's queue: the program
+    # then checks them by position.
+    data = b"\0" if compressed is None else (
+        b"\1" + bytes(compressed["a"]) + bytes(compressed["b"]) + bytes(compressed["c"]))
+    data += bytes(mint) + b"\0" + len(items).to_bytes(4, "little") + inputs
+    data += bytes(4)                                    # nothing stays compressed
+    data += b"\0\1" + total.to_bytes(8, "little") + b"\0\0"
+    fixed = [
+        (owner, True, True), (owner, True, False), (COMPRESSED_CPI_AUTHORITY, False, False),
+        *((Pubkey.from_string(a), False, False) for a in (
+            "SySTEM1eSU2p4BGQfQpimFEWWSC1XDFeun3Nqzz3rT7",
+            "35hkDgaAKwMCaxRz2ocSZ6NaUrtKkyNqU6c4RV3tYJRh",
+            "noopb9bkMVfRPU8AsbpTUg8AQkHtKwMYZiFUjNRtMmV",
+            "HwXnGK3tPkkVY6P439H2p68AxpeuWXd5PcrAxFpbmfbA",
+            "compr6CUsB5m2jS4Y3831ztGSTnDpnKJTKS95d64XVq")),
+        (COMPRESSED_TOKEN_PROGRAM, False, False),
+        (token_pool_address(mint), False, True),
+        (associated_token_address(owner, mint), False, True),
+        (TOKEN_PROGRAM, False, False), (SYSTEM_PROGRAM, False, False),
+        *((tree, False, True) for tree in trees),
+    ]
+    return Instruction(
+        COMPRESSED_TOKEN_PROGRAM,
+        bytes([163, 52, 200, 231, 140, 3, 69, 186]) + len(data).to_bytes(4, "little") + data,
+        [AccountMeta(*meta) for meta in fixed],
+    )
+
+
 def close_campaign(idl: dict, sponsor: Pubkey, campaign_id: int) -> Instruction:
     pid = program_id(idl)
     metas = [
@@ -717,6 +795,49 @@ def _self_check() -> None:
         raise AssertionError("compressed something that is not a withdrawal")
     except ValueError:
         pass
+
+    # Decompression, byte for byte against what the official SDK 0.23.3 built:
+    # one balance still in its queue, then three over two trees with a proof.
+    holder = Pubkey.from_string("75vW4HnhtMVcLuHLh3Tm8S1BuFvLVBoLqYoRxQT3SDnE")
+    token = Pubkey.from_string("J1VivN8Us2EU3LwoAYHd8eTv6X6QCzMy5EdTtsp9ncnS")
+    trees = [("bmt4d3p1a4YQgk9PeZv5s4DBUmbF5NxqYpk9HGjQsd8", "oq4ypwvVGzCUMoiKKHWh4S1SgZJ9vCvKpcz6RT6A8dq"),
+             ("bmt5yU97jC88YXTuSukYHa8Z5Bi2ZDUtmzfkDTA2mG2", "oq1na8gojfdUhsfCpyjNt6h4JaDWtHf1yQj4koBWfto")]
+
+    def balance(tree, leaf, amount, by_index, root_index):
+        return ({"account": {"hash": str(leaf), "leafIndex": leaf, "merkleContext": {
+                    "tree": trees[tree][0], "queue": trees[tree][1]}},
+                 "tokenData": {"owner": str(holder), "mint": str(token), "amount": amount, "delegate": None}},
+                {"hash": str(leaf), "rootIndex": {"rootIndex": root_index, "proveByIndex": by_index}})
+
+    item, root = balance(0, 482168, 100_000_000, True, 0)
+    one = decompress(holder, token, [item], {"compressedProof": None, "accounts": [root]})
+    assert one.data.hex() == (
+        "a334c8e78c0345ba4a00000000fcb72798db12fa0b53c8c9d8ecf52a2624f9f3f53692565d1edd8c75e2efb61f"
+        "000100000000e1f50500000000000001785b0700010000000000000000000100e1f505000000000000")
+    assert [str(m.pubkey)[:6] for m in one.accounts] == [
+        "75vW4H", "75vW4H", "GXtd2i", "SySTEM", "35hkDg", "noopb9", "HwXnGK", "compr6",
+        "cToken", "54DmB5", "6Uiwvz", "Tokenk", "111111", "bmt4d3", "oq4ypw"]
+    assert [i for i, m in enumerate(one.accounts) if m.is_writable] == [0, 9, 10, 13, 14]
+    assert [i for i, m in enumerate(one.accounts) if m.is_signer] == [0, 1]
+    pairs = [balance(0, 482168, 100_000_000, False, 12), balance(1, 7, 2_500_000, True, 0),
+             balance(0, 300, 1, False, 513)]
+    three = decompress(holder, token, [i for i, _ in pairs], {
+        "compressedProof": {"a": list(range(32)), "b": list(range(32, 96)), "c": list(range(96, 128))},
+        # The indexer owes nobody an order, so the match is by hash.
+        "accounts": [r for _, r in reversed(pairs)]})
+    assert three.data.hex() == (
+        "a334c8e78c0345baf200000001" + bytes(range(128)).hex()
+        + "fcb72798db12fa0b53c8c9d8ecf52a2624f9f3f53692565d1edd8c75e2efb61f000300000000e1f5050000000000"
+        "0001785b0700000c000000a02526000000000000020307000000010000000001000000000000000000012c01000000"
+        "01020000000000000001a1061c06000000000000")
+    assert [str(m.pubkey)[:4] for m in three.accounts[13:]] == ["bmt4", "oq4y", "bmt5", "oq1n"]
+    for bad in ([], [item] * 5, [{**item, "tokenData": {**item["tokenData"], "owner": str(sponsor)}}],
+                [{**item, "tokenData": {**item["tokenData"], "delegate": str(sponsor)}}]):
+        try:
+            decompress(holder, token, bad, {"compressedProof": None, "accounts": [root]})
+            raise AssertionError("converted a balance it should refuse")
+        except ValueError:
+            pass
 
     assert len(close_campaign(idl, sponsor, 7).data) == 8
     assert len(withdraw_surplus(idl, sponsor, mint, sponsor, 7, 1).data) == 16

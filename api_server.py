@@ -11298,7 +11298,14 @@ def _token_account_rent() -> int:
 # token. Desligado por padrao: so ligar onde o programa ja tem
 # `claim_reward_compressed` (a devnet tem desde 29/12/2026); sem ele, a cadeia
 # recusaria todo saque de carteira nova.
-COMPRESSED_CLAIMS_ENABLED = os.getenv("COMPRESSED_CLAIMS_ENABLED", "").strip().lower() in ("1", "true", "yes")
+#
+# E so vale com um indexador configurado: a Phantom nao lista saldo comprimido
+# na devnet (visto em 29/12/2026), entao sem a tela que mostra e converte a
+# pessoa sacaria e acharia que nao recebeu.
+COMPRESSION_RPC_URL = os.getenv("COMPRESSION_RPC_URL", "").strip()
+COMPRESSED_CLAIMS_ENABLED = bool(COMPRESSION_RPC_URL) and os.getenv(
+    "COMPRESSED_CLAIMS_ENABLED", "").strip().lower() in ("1", "true", "yes")
+COMPRESSED_HOURLY_PER_IP = int(os.getenv("COMPRESSED_HOURLY_PER_IP", "120"))
 # A fila da Light que recebe os saldos. Publica, e trocavel quando encher.
 LIGHT_OUTPUT_QUEUE = os.getenv("LIGHT_OUTPUT_QUEUE", "oq1na8gojfdUhsfCpyjNt6h4JaDWtHf1yQj4koBWfto")
 # O que a Light cobra por transacao que escreve um saldo, medido na devnet em
@@ -11651,6 +11658,131 @@ def _compressed_is_cheaper(chain, claim) -> bool:
         audit_logger.warning(f"Could not choose the delivery, using the plain one: {e!r}")
         return False
     return conta is None and pool is not None
+
+
+def _indexer(chain, method: str, params: dict) -> dict:
+    """Pergunta ao indexador da ZK Compression.
+
+    O erro nunca carrega o texto original: a URL leva a chave do provedor, e o
+    `requests` a repete inteira na mensagem.
+    """
+    try:
+        return chain.rpc(COMPRESSION_RPC_URL, method, params)["value"]
+    except Exception as e:
+        audit_logger.warning(f"Compression indexer failed on {method}: {type(e).__name__}")
+        raise HTTPException(status_code=503, detail="The compressed balance could not be read right now. Try again shortly.")
+
+
+def _compressed_items(chain, wallet: str, mint: str) -> List[dict]:
+    """Os saldos comprimidos de um token que esta carteira pode converter, maior primeiro."""
+    # ponytail: so a primeira pagina do indexador (ate 1.000 saldos por token);
+    # seguir o cursor se alguem um dia passar disso.
+    found = _indexer(chain, "getCompressedTokenAccountsByOwnerV2", {"owner": wallet, "mint": mint})["items"]
+    usable = [
+        i for i in found
+        if i["tokenData"]["mint"] == mint and i["tokenData"]["owner"] == wallet
+        and i["tokenData"]["state"] == "initialized" and not i["tokenData"].get("delegate")
+        # As arvores que o nosso saque usa; as antigas nao entram na mesma prova.
+        and i["account"]["merkleContext"]["treeType"] == 3
+        and int(i["account"].get("lamports") or 0) == 0
+    ]
+    return sorted(usable, key=lambda i: int(i["tokenData"]["amount"]), reverse=True)
+
+
+def _compressed_context(wallet: str):
+    """Devolve (chain, carteira, tokens de campanha)."""
+    try:
+        import solana_settlement as chain
+        from solders.pubkey import Pubkey
+    except ImportError:
+        raise HTTPException(status_code=503, detail="solders is not installed on the sequencer")
+    try:
+        owner = Pubkey.from_string(wallet.strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Not a Solana address")
+    conn = get_db_connection()
+    try:
+        # So os tokens das campanhas daqui: qualquer um manda token comprimido
+        # para qualquer carteira, e lixo de terceiro nao pode aparecer nesta tela.
+        rows = conn.execute(
+            """SELECT DISTINCT sc.mint, t.name, t.symbol, t.decimals
+                 FROM settlement_campaigns sc LEFT JOIN token_registry t ON t.mint = sc.mint
+                WHERE sc.mint IS NOT NULL AND sc.retired_at IS NULL""").fetchall()
+    finally:
+        conn.close()
+    return chain, owner, {r["mint"]: dict(r) for r in rows}
+
+
+@app.get("/api/solana/compressed/{wallet}")
+def get_compressed_balances(wallet: str, request: Request):
+    """O saldo que chegou comprimido, que a maioria das carteiras nao mostra."""
+    if not COMPRESSION_RPC_URL:
+        return {"available": False, "tokens": []}
+    if not within_rate("compressed", request.client.host, COMPRESSED_HOURLY_PER_IP):
+        raise HTTPException(status_code=429, detail="Too many reads from here this hour.")
+    chain, owner, tokens = _compressed_context(wallet)
+    held = _indexer(chain, "getCompressedTokenBalancesByOwnerV2", {"owner": str(owner)})["items"]
+    out = []
+    for mint in sorted({h["mint"] for h in held} & tokens.keys()):
+        items = _compressed_items(chain, str(owner), mint)
+        if not items:
+            continue
+        amounts = [int(i["tokenData"]["amount"]) for i in items]
+        out.append({
+            "mint": mint, "name": tokens[mint]["name"], "symbol": tokens[mint]["symbol"],
+            "decimals": tokens[mint]["decimals"] if tokens[mint]["decimals"] is not None else 6,
+            "amount": sum(amounts),
+            # O que uma assinatura converte; o resto pede outra.
+            "convertible_now": sum(amounts[:chain.MAX_DECOMPRESS_INPUTS]),
+        })
+    return {"available": True, "tokens": out, "account_rent_lamports": _token_account_rent()}
+
+
+class DecompressRequest(BaseModel):
+    wallet: str
+    mint: str
+
+
+@app.post("/api/solana/compressed/prepare")
+def prepare_decompression(req: DecompressRequest, request: Request):
+    """Monta a conversao para token normal. Quem assina, paga e envia e o dono.
+
+    Nao exige sessao: o destino e sempre a conta do proprio dono do saldo, e sem
+    a assinatura dele a transacao nao vale nada.
+    """
+    if not COMPRESSION_RPC_URL:
+        raise HTTPException(status_code=503, detail="COMPRESSION_RPC_URL is not configured")
+    if not within_rate("compressed", request.client.host, COMPRESSED_HOURLY_PER_IP):
+        raise HTTPException(status_code=429, detail="Too many reads from here this hour.")
+    chain, owner, tokens = _compressed_context(req.wallet)
+    if req.mint not in tokens:
+        raise HTTPException(status_code=404, detail="Not a token of a campaign here")
+
+    import base64
+
+    from solders.hash import Hash
+    from solders.message import Message
+    from solders.pubkey import Pubkey
+    from solders.transaction import Transaction
+
+    mint = Pubkey.from_string(req.mint)
+    items = _compressed_items(chain, str(owner), req.mint)[:chain.MAX_DECOMPRESS_INPUTS]
+    if not items:
+        raise HTTPException(status_code=404, detail="This wallet has no compressed balance of that token")
+    proof = _indexer(chain, "getValidityProofV2", {
+        "hashes": [i["account"]["hash"] for i in items], "newAddressesWithTrees": []})
+    instructions = [chain.create_token_account(owner, owner, mint),
+                    chain.decompress(owner, mint, items, proof)]
+    blockhash = _rpc_or_503(chain, "getLatestBlockhash", [{"commitment": "finalized"}])["value"]["blockhash"]
+    message = Message.new_with_blockhash(instructions, owner, Hash.from_string(blockhash))
+    account = _rpc_or_503(chain, "getAccountInfo", [
+        str(chain.associated_token_address(owner, mint)), {"encoding": "base64", "commitment": "confirmed"}])["value"]
+    return {
+        "transaction": base64.b64encode(bytes(Transaction.new_unsigned(message))).decode(),
+        "amount": sum(int(i["tokenData"]["amount"]) for i in items),
+        # O que a pessoa deposita para abrir a conta do token, alem da taxa.
+        "rent_lamports": 0 if account else _token_account_rent(),
+    }
 
 
 class RelayPrepareRequest(BaseModel):
