@@ -42,7 +42,8 @@ Decided 2 October, with the exposure measured rather than estimated.
       so the allowance in force is 59,993, not 40,000.
 - [ ] **`min_withdraw`, 5,000,000 on both campaigns, re-priced.** Five units at
       six decimals is a guess at a token with no market. Delivery costs
-      1,488,440 lamports of rent the first time a person touches a token; the
+      754,475 lamports of rent (28 December, and falling with SIMD-0437) the
+      first time a person touches a token; the
       minimum has to clear that in whatever the token is actually worth.
 
 - [ ] **The Merkle tree has no domain separation between a leaf and an internal

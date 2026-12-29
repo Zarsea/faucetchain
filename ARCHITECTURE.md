@@ -108,7 +108,8 @@ forged, mints anything.
    **A campaign can set a floor.** `settlement_campaigns.min_withdraw` keeps a
    recipient out of the batch until their total reaches it; their rows stay
    unbatched and accrue into the next one. Delivering to someone new costs rent
-   once per person per token — 1,488,440 lamports, measured — so under some
+   once per person per token — 754,475 lamports on 28 December 2026, falling as
+   Solana cuts rent (SIMD-0437) and read from the network — so under some
    figure the delivery costs more than it delivers. Only the sponsor knows what
    their token is worth, so only the sponsor sets the number.
 
@@ -257,6 +258,10 @@ user costs under 6% of a first-time one. It is also recoverable in principle —
 closing a token account returns the rent — and never recovered in practice,
 because nobody closes one. On devnet that is irrelevant. On mainnet it is a
 deposit the project puts up and does not see again.
+
+Since then Solana has cut rent (SIMD-0437): the same account cost 1,488,440
+lamports when this was measured and 754,475 on 28 December 2026. The API reads
+the price from the network, once an hour, instead of carrying a constant.
 
 This is the number that decides a campaign's `min_withdraw`, and the two are
 easy to set independently and wrongly.

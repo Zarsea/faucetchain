@@ -11266,7 +11266,33 @@ RELAY_MAX_PRIORITY_LAMPORTS = int(os.getenv("RELAY_MAX_PRIORITY_LAMPORTS", "1000
 # token (165 bytes), que e a parcela que decide: uma vez por usuario por
 # token, e maior que muita recompensa individual.
 SOLANA_LAMPORTS_PER_SIGNATURE = 5_000
-TOKEN_ACCOUNT_RENT_LAMPORTS = int(os.getenv("TOKEN_ACCOUNT_RENT_LAMPORTS", "1488440"))
+TOKEN_ACCOUNT_LEN = 165
+# So a reserva, para quando a rede nao responde: o preco vem da cadeia. A
+# Solana esta cortando o rent em etapas (SIMD-0437), e o numero que morava aqui
+# passou a valer o dobro do cobrado sem que nada avisasse.
+TOKEN_ACCOUNT_RENT_LAMPORTS = int(os.getenv("TOKEN_ACCOUNT_RENT_LAMPORTS", "754475"))
+RENT_CACHE_SECONDS = 3600
+_rent_lido = {"lamports": None, "at": 0.0}
+
+
+def _token_account_rent() -> int:
+    """Rent de uma conta de token, lido da rede e guardado por uma hora.
+
+    Nunca levanta: e contabilidade, e nao pode derrubar um saque. Sem rede,
+    vale o ultimo valor lido e, antes do primeiro, a reserva acima.
+    """
+    agora = _time.monotonic()
+    if _rent_lido["lamports"] is not None and agora - _rent_lido["at"] < RENT_CACHE_SECONDS:
+        return _rent_lido["lamports"]
+    try:
+        import solana_settlement as chain
+        _rent_lido["lamports"] = int(chain.rpc(
+            chain.default_rpc_url(), "getMinimumBalanceForRentExemption", [TOKEN_ACCOUNT_LEN]))
+        _rent_lido["at"] = agora
+    except Exception as e:
+        audit_logger.warning(f"Could not read the token account rent: {e!r}")
+    return _rent_lido["lamports"] or TOKEN_ACCOUNT_RENT_LAMPORTS
+
 
 # O programa que a carteira usa para isso, e os dois opcodes que ela acrescenta.
 COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111"
@@ -11760,9 +11786,9 @@ async def submit_relayed_claim(req: RelaySubmitRequest):
             ata = chain.associated_token_address(
                 _Pk.from_string(claim["recipient"]), _Pk.from_string(mint))
             if chain.fetch_accounts(chain.default_rpc_url(), [ata])[0] is None:
-                # Uma vez por usuario por token, e 17 vezes a taxa da transacao.
+                # Uma vez por usuario por token, e bem mais que a taxa.
                 # E a parcela que decide se atender mais gente se paga.
-                rent = TOKEN_ACCOUNT_RENT_LAMPORTS
+                rent = _token_account_rent()
     except Exception as e:
         audit_logger.warning(f"Could not price the relayed withdrawal: {e!r}")
 
@@ -11870,7 +11896,7 @@ def _relayer_economia() -> dict:
 
     # Quanto custa o proximo usuario que nunca recebeu este token: a parcela
     # que manda. Um que ja tem conta custa so a taxa.
-    novo = TOKEN_ACCOUNT_RENT_LAMPORTS + SOLANA_LAMPORTS_PER_SIGNATURE * 2
+    novo = _token_account_rent() + SOLANA_LAMPORTS_PER_SIGNATURE * 2
     cabem = (balance // novo) if balance is not None else None
 
     # Saldo ilegivel nao e "ok". Chamar de ok o que nao foi medido e a forma
