@@ -11295,7 +11295,8 @@ def _token_account_rent() -> int:
 
 
 # Saque entregue como saldo comprimido (ZK Compression), sem abrir conta de
-# token. Desligado por padrao: so ligar onde o programa ja tem
+# token. Ligar so oferece a opcao: quem saca escolhe, e o normal e o padrao,
+# porque converter depois sai do bolso da pessoa. Desligado por padrao: so ligar onde o programa ja tem
 # `claim_reward_compressed` (a devnet tem desde 29/12/2026); sem ele, a cadeia
 # recusaria todo saque de carteira nova.
 #
@@ -11641,7 +11642,7 @@ def _compress(chain, claim):
 
 
 def _compressed_is_cheaper(chain, claim) -> bool:
-    """Se este saque deve sair comprimido.
+    """Se este saque, pedido comprimido, pode e vale a pena sair assim.
 
     So para quem ainda nao tem conta do token: quem tem paga so a taxa no saque
     normal, e o comprimido custaria mais. Qualquer duvida -- pool que nao
@@ -11735,7 +11736,9 @@ def get_compressed_balances(wallet: str, request: Request):
             # O que uma assinatura converte; o resto pede outra.
             "convertible_now": sum(amounts[:chain.MAX_DECOMPRESS_INPUTS]),
         })
-    return {"available": True, "tokens": out, "account_rent_lamports": _token_account_rent()}
+    return {"available": True, "tokens": out, "account_rent_lamports": _token_account_rent(),
+            # Se a tela pode oferecer o saque comprimido.
+            "claims_enabled": COMPRESSED_CLAIMS_ENABLED}
 
 
 class DecompressRequest(BaseModel):
@@ -11788,6 +11791,8 @@ def prepare_decompression(req: DecompressRequest, request: Request):
 class RelayPrepareRequest(BaseModel):
     address: str
     batch_id: int
+    # So comprime para quem pediu: converter depois e pago pela pessoa.
+    compressed: bool = False
 
 
 @app.post("/api/solana/relay/prepare")
@@ -11809,7 +11814,7 @@ async def prepare_relayed_claim(req: RelayPrepareRequest):
         )
     finally:
         conn.close()
-    compressed = _compressed_is_cheaper(chain, instruction)
+    compressed = req.compressed and _compressed_is_cheaper(chain, instruction)
     if compressed:
         instruction = _compress(chain, instruction)
 

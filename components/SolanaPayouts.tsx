@@ -66,6 +66,10 @@ export const SolanaPayouts: React.FC = () => {
     const [gotCompressed, setGotCompressed] = useState(false);
     const [compressed, setCompressed] = useState<CompressedToken[]>([]);
     const [accountRent, setAccountRent] = useState(0);
+    // Compressed delivery is offered by the server and picked by the person,
+    // never by default: converting it later comes out of their own pocket.
+    const [canCompress, setCanCompress] = useState(false);
+    const [wantCompressed, setWantCompressed] = useState(false);
     const [converted, setConverted] = useState<'confirmed' | 'pending' | null>(null);
 
     // null when the server could not say, which is not the same as nothing held.
@@ -78,6 +82,7 @@ export const SolanaPayouts: React.FC = () => {
             const tokens: CompressedToken[] = body.tokens ?? [];
             setCompressed(tokens);
             setAccountRent((body.account_rent_lamports ?? 0) / 1e9);
+            setCanCompress(body.claims_enabled === true);
             return tokens;
         } catch {
             return null;
@@ -86,6 +91,8 @@ export const SolanaPayouts: React.FC = () => {
 
     useEffect(() => {
         setCompressed([]);
+        setCanCompress(false);
+        setWantCompressed(false);
         loadCompressed();
     }, [loadCompressed]);
 
@@ -216,7 +223,11 @@ export const SolanaPayouts: React.FC = () => {
             const prepared = await fetch(`${API_BASE_URL}/api/solana/relay/prepare`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ address: userAddress, batch_id: batchId }),
+                body: JSON.stringify({
+                    address: userAddress,
+                    batch_id: batchId,
+                    compressed: canCompress && wantCompressed,
+                }),
             });
             if (!prepared.ok) {
                 const body = await prepared.json().catch(() => ({}));
@@ -475,6 +486,49 @@ export const SolanaPayouts: React.FC = () => {
                     </p>
                 ) : (
                     <div className="space-y-4">
+                        {canCompress && proofs.some((p) => p.published_signature && !p.claimed && !sent[p.batch_id]) && (
+                            <fieldset disabled={busy !== null} className="space-y-3">
+                                <legend className="text-white font-bold mb-3">
+                                    {tri('How do you want to receive?', 'Como você quer receber?', '¿Cómo quiere recibir?')}
+                                </legend>
+                                {[
+                                    {
+                                        value: false,
+                                        title: tri('Normal token (recommended)', 'Token normal (recomendado)', 'Token normal (recomendado)'),
+                                        text: tri(
+                                            'It shows up in your wallet, and you pay nothing.',
+                                            'Aparece na sua carteira, e você não paga nada.',
+                                            'Aparece en su billetera, y usted no paga nada.'),
+                                    },
+                                    {
+                                        value: true,
+                                        title: tri('Compressed balance', 'Saldo comprimido', 'Saldo comprimido'),
+                                        text: tri(
+                                            `Withdrawing is also free, and it costs the relayer much less. But your wallet may not list this balance: you see it on this page. To use it as a normal token you convert it here and pay the network fee and, the first time for each token, a deposit of about ${accountRent.toFixed(5)} SOL. If your wallet already has an account for the token, it arrives as a normal token.`,
+                                            `Sacar também é de graça, e custa bem menos para o relayer. Mas a sua carteira pode não listar esse saldo: você o vê nesta página. Para usar como token normal, você converte aqui e paga a taxa da rede e, na primeira vez de cada token, um depósito de cerca de ${accountRent.toFixed(5).replace('.', ',')} SOL. Se a sua carteira já tiver conta do token, ele chega como token normal.`,
+                                            `Retirar también es gratis, y le cuesta mucho menos al relayer. Pero su billetera puede no mostrar ese saldo: usted lo ve en esta página. Para usarlo como token normal, lo convierte aquí y paga la comisión de la red y, la primera vez de cada token, un depósito de cerca de ${accountRent.toFixed(5).replace('.', ',')} SOL. Si su billetera ya tiene cuenta del token, llega como token normal.`),
+                                    },
+                                ].map((option) => (
+                                    <label
+                                        key={String(option.value)}
+                                        className={`flex items-start gap-4 bg-brand-bg/40 border rounded-2xl px-6 py-4 cursor-pointer ${
+                                            wantCompressed === option.value ? 'border-brand-primary' : 'border-brand-border/40'}`}
+                                    >
+                                        <input
+                                            type="radio"
+                                            name="delivery"
+                                            checked={wantCompressed === option.value}
+                                            onChange={() => setWantCompressed(option.value)}
+                                            className="mt-1 flex-none"
+                                        />
+                                        <span>
+                                            <span className="block text-white font-bold">{option.title}</span>
+                                            <span className="block text-brand-muted text-sm mt-1">{option.text}</span>
+                                        </span>
+                                    </label>
+                                ))}
+                            </fieldset>
+                        )}
                         {proofs.map((item) => (
                             <div
                                 key={item.batch_id}

@@ -171,9 +171,10 @@ forged, mints anything.
    exist, and a proof longer than 12 does not fit an ordinary transaction. The
    campaign signs a call into a program Light can upgrade, so the withdrawal is
    undone unless the vault fell by exactly the amount.
-   The program on devnet has it since 29 December 2026. The server chooses it
-   behind `COMPRESSED_CLAIMS_ENABLED`, off by default: when on, `relay/prepare` uses it
-   only if the wallet has no token account, the mint's pool exists
+   The program on devnet has it since 29 December 2026. It is offered
+   behind `COMPRESSED_CLAIMS_ENABLED`, off by default, and picked by the person
+   withdrawing, because converting it later is paid by them: `relay/prepare` uses it
+   only if the request says `compressed: true`, the wallet has no token account, the mint's pool exists
    (`scripts/open_compression_pool.py`) and the proof fits. Any doubt falls back
    to the plain withdrawal. `relay/submit` checks whichever one was signed.
    On devnet, on 29 December 2026, Phantom did not list a compressed balance, so

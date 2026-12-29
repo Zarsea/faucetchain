@@ -1015,8 +1015,8 @@ def test_proofs_say_what_was_already_withdrawn(client):
         srv._root_bitmaps = original
 
 
-def test_a_first_withdrawal_is_compressed_only_when_it_helps(client):
-    """New wallet and open pool: compressed. Anything else: the plain one."""
+def test_a_first_withdrawal_is_compressed_only_when_asked_and_when_it_helps(client):
+    """Asked for, new wallet and open pool: compressed. Anything else: the plain one."""
     import solana_settlement as chain
     from solders.transaction import Transaction
 
@@ -1039,7 +1039,7 @@ def test_a_first_withdrawal_is_compressed_only_when_it_helps(client):
     chain.rpc = rpc
     srv.within_rate = lambda *a, **k: True
 
-    def prepare(enabled, account, pool):
+    def prepare(enabled, account, pool, ask={"compressed": True}):
         def fetch(url, addresses):
             assert [str(a) for a in addresses] == [
                 str(plain.accounts[6].pubkey), str(chain.token_pool_address(plain.accounts[4].pubkey))]
@@ -1048,7 +1048,7 @@ def test_a_first_withdrawal_is_compressed_only_when_it_helps(client):
             return [account, pool]
         chain.fetch_accounts = fetch
         srv.COMPRESSED_CLAIMS_ENABLED = enabled
-        r = client.post("/api/solana/relay/prepare", json=body)
+        r = client.post("/api/solana/relay/prepare", json={**body, **ask})
         assert r.status_code == 200, r.text
         tx = Transaction.from_bytes(base64.b64decode(r.json()["transaction"]))
         want = squeezed if r.json()["compressed"] else plain
@@ -1062,6 +1062,8 @@ def test_a_first_withdrawal_is_compressed_only_when_it_helps(client):
 
     try:
         assert prepare(False, None, b"x")[0] is False, "off means off"
+        assert prepare(True, None, b"x", {})[0] is False, "nobody gets it without asking"
+        assert prepare(True, None, b"x", {"compressed": False})[0] is False
         assert prepare(True, b"x", b"x")[0] is False, "a wallet with an account pays less the plain way"
         assert prepare(True, None, None)[0] is False, "without a pool the chain would refuse it"
         assert prepare(True, "down", None)[0] is False, "in doubt, the plain one"
@@ -1150,7 +1152,9 @@ def test_a_compressed_balance_is_shown_and_converted_only_for_its_owner(client):
         assert client.post("/api/solana/compressed/prepare", json=body).status_code == 503
 
         srv.COMPRESSION_RPC_URL, chain.rpc = "http://indexer.test/?api-key=SEGREDO", rpc
-        tokens = client.get(url).json()["tokens"]
+        shown = client.get(url).json()
+        assert shown["claims_enabled"] is False, "the choice shows up only when switched on"
+        tokens = shown["tokens"]
         assert [(t["mint"], t["amount"], t["convertible_now"]) for t in tokens] == [(mint, 210, 180)], tokens
 
         r = client.post("/api/solana/compressed/prepare", json=body)
