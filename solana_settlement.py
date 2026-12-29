@@ -317,6 +317,61 @@ def withdraw_surplus(
     return _ix(pid, metas, data)
 
 
+# --- ZK Compression ----------------------------------------------------------
+
+COMPRESSED_TOKEN_PROGRAM = Pubkey.from_string("cTokenmWW8bLPjZEBAUgYy3zKxQZW6VKi7bqNFEVv3m")
+COMPRESSED_CPI_AUTHORITY = Pubkey.from_string("GXtd2izAiMJPwMEjfgTRH3d7k9mjn4Jq3JrWFv9gySYy")
+# Two compute budget instructions, two signatures and this many siblings are
+# what a 1232-byte transaction carries. One more does not fit; the program's
+# own tests measure it.
+MAX_COMPRESSED_PROOF = 12
+
+
+def token_pool_address(mint: Pubkey) -> Pubkey:
+    """Where the SPL tokens behind every compressed balance of a mint sit."""
+    return Pubkey.find_program_address([b"pool", bytes(mint)], COMPRESSED_TOKEN_PROGRAM)[0]
+
+
+def claim_reward_compressed(idl: dict, claim: Instruction, output_queue: Pubkey) -> Instruction:
+    """The withdrawal `claim` describes, delivered as a compressed balance.
+
+    Both instructions take the same arguments, so everything after the
+    discriminator is copied and the two cannot come to disagree about the leaf.
+    """
+    if bytes(claim.data[:8]) != discriminator(idl, "claim_reward"):
+        raise ValueError("not a claim_reward instruction")
+    recipient, payer, campaign, reward_root, mint, vault = [a.pubkey for a in claim.accounts[:6]]
+    known = {
+        "recipient": recipient, "payer": payer, "campaign": campaign,
+        "reward_root": reward_root, "mint": mint, "vault": vault,
+        "token_pool": token_pool_address(mint), "output_queue": output_queue,
+    }
+    # The rest are programs and fixed accounts, whose addresses the IDL carries.
+    spec = next(i for i in idl["instructions"] if i["name"] == "claim_reward_compressed")
+    metas = [
+        AccountMeta(known.get(a["name"]) or Pubkey.from_string(a["address"]),
+                    a.get("signer", False), a.get("writable", False))
+        for a in spec["accounts"]
+    ]
+    return _ix(claim.program_id, metas, bytes(spec["discriminator"]) + bytes(claim.data[8:]))
+
+
+def create_token_pool(payer: Pubkey, mint: Pubkey) -> Instruction:
+    """Opens a mint's compression pool. Once per mint, and anyone may do it."""
+    return Instruction(
+        COMPRESSED_TOKEN_PROGRAM,
+        bytes([23, 169, 27, 122, 147, 169, 209, 152]),
+        [
+            AccountMeta(payer, True, True),
+            AccountMeta(token_pool_address(mint), False, True),
+            AccountMeta(SYSTEM_PROGRAM, False, False),
+            AccountMeta(mint, False, True),
+            AccountMeta(TOKEN_PROGRAM, False, False),
+            AccountMeta(COMPRESSED_CPI_AUTHORITY, False, False),
+        ],
+    )
+
+
 def close_campaign(idl: dict, sponsor: Pubkey, campaign_id: int) -> Instruction:
     pid = program_id(idl)
     metas = [
@@ -646,6 +701,22 @@ def _self_check() -> None:
     assert claim.data[20:24] == (2).to_bytes(4, "little")
     assert [m.is_signer for m in claim.accounts][:2] == [True, True]
     assert [m.is_writable for m in claim.accounts][:2] == [False, True]
+
+    # The compressed withdrawal: same leaf, same arguments, other delivery.
+    queue = Pubkey.from_string("oq1na8gojfdUhsfCpyjNt6h4JaDWtHf1yQj4koBWfto")
+    squeezed = claim_reward_compressed(idl, claim, queue)
+    assert squeezed.data[:8] != claim.data[:8] and squeezed.data[8:] == claim.data[8:]
+    assert len(squeezed.accounts) == 17 and squeezed.accounts[7].pubkey == queue
+    assert [m.is_signer for m in squeezed.accounts].count(True) == 2
+    # Read off the devnet: the pool the official SDK opened for this mint.
+    assert str(token_pool_address(Pubkey.from_string(
+        "VkcCn2eJBCFBhNRyYBc9h9nmot8AzWkUicfGGigpK43"))) == \
+        "4RVcMwjyh7XfGtqVcTXSuiCJSsm7hCmnJQXrbdiPAmfR"
+    try:
+        claim_reward_compressed(idl, close_campaign(idl, sponsor, 7), queue)
+        raise AssertionError("compressed something that is not a withdrawal")
+    except ValueError:
+        pass
 
     assert len(close_campaign(idl, sponsor, 7).data) == 8
     assert len(withdraw_surplus(idl, sponsor, mint, sponsor, 7, 1).data) == 16

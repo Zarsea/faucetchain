@@ -11294,6 +11294,16 @@ def _token_account_rent() -> int:
     return _rent_lido["lamports"] or TOKEN_ACCOUNT_RENT_LAMPORTS
 
 
+# Saque entregue como saldo comprimido (ZK Compression), sem abrir conta de
+# token. Desligado ate o programa na Solana ter `claim_reward_compressed`:
+# ligar antes disso faria todo saque de carteira nova ser recusado pela cadeia.
+COMPRESSED_CLAIMS_ENABLED = os.getenv("COMPRESSED_CLAIMS_ENABLED", "").strip().lower() in ("1", "true", "yes")
+# A fila da Light que recebe os saldos. Publica, e trocavel quando encher.
+LIGHT_OUTPUT_QUEUE = os.getenv("LIGHT_OUTPUT_QUEUE", "oq1na8gojfdUhsfCpyjNt6h4JaDWtHf1yQj4koBWfto")
+# O que a Light cobra por transacao que escreve um saldo, medido na devnet em
+# 28/12/2026: 5.000 da arvore e 3 da folha.
+LIGHT_STATE_FEE_LAMPORTS = 5_003
+
 # O programa que a carteira usa para isso, e os dois opcodes que ela acrescenta.
 COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111"
 _CB_SET_LIMIT, _CB_SET_PRICE = 2, 3
@@ -11615,6 +11625,33 @@ def _claim_instruction(c, chain, relayer, user: str, batch_id: int):
     return instruction, claim, paid_to
 
 
+def _compress(chain, claim):
+    from solders.pubkey import Pubkey
+
+    return chain.claim_reward_compressed(
+        chain.load_idl(), claim, Pubkey.from_string(LIGHT_OUTPUT_QUEUE))
+
+
+def _compressed_is_cheaper(chain, claim) -> bool:
+    """Se este saque deve sair comprimido.
+
+    So para quem ainda nao tem conta do token: quem tem paga so a taxa no saque
+    normal, e o comprimido custaria mais. Qualquer duvida -- pool que nao
+    existe, prova que nao cabe, rede muda -- cai no saque normal, que sempre
+    funciona.
+    """
+    siblings = int.from_bytes(bytes(claim.data[20:24]), "little")
+    if not COMPRESSED_CLAIMS_ENABLED or siblings > chain.MAX_COMPRESSED_PROOF:
+        return False
+    try:
+        conta, pool = chain.fetch_accounts(chain.default_rpc_url(), [
+            claim.accounts[6].pubkey, chain.token_pool_address(claim.accounts[4].pubkey)])
+    except Exception as e:
+        audit_logger.warning(f"Could not choose the delivery, using the plain one: {e!r}")
+        return False
+    return conta is None and pool is not None
+
+
 class RelayPrepareRequest(BaseModel):
     address: str
     batch_id: int
@@ -11639,6 +11676,9 @@ async def prepare_relayed_claim(req: RelayPrepareRequest):
         )
     finally:
         conn.close()
+    compressed = _compressed_is_cheaper(chain, instruction)
+    if compressed:
+        instruction = _compress(chain, instruction)
 
     import base64
 
@@ -11667,6 +11707,7 @@ async def prepare_relayed_claim(req: RelayPrepareRequest):
         "amount": claim["amount"],
         "leaf_index": claim["leaf_index"],
         "fee_payer": str(relayer.pubkey()),
+        "compressed": compressed,
     }
 
 
@@ -11751,6 +11792,14 @@ async def submit_relayed_claim(req: RelaySubmitRequest):
         raise HTTPException(status_code=400, detail="The relayer must be the fee payer")
     if keys[compiled.program_id_index] != expected.program_id:
         raise HTTPException(status_code=400, detail="That instruction is not for the settlement program")
+    # Vale a entrega que a pessoa assinou, e nao uma nova escolha: entre montar e
+    # enviar a carteira pode ter ganhado uma conta de token. As duas pagam o
+    # mesmo leaf a mesma pessoa, e abaixo o resto continua conferido byte a byte.
+    compressed = False
+    if COMPRESSED_CLAIMS_ENABLED:
+        alternativa = _compress(chain, expected)
+        if bytes(compiled.data)[:8] == bytes(alternativa.data)[:8]:
+            expected, compressed = alternativa, True
     if bytes(compiled.data) != bytes(expected.data):
         raise HTTPException(status_code=400, detail="The instruction is not the withdrawal we built")
     if [keys[i] for i in compiled.accounts] != [meta.pubkey for meta in expected.accounts]:
@@ -11771,6 +11820,11 @@ async def submit_relayed_claim(req: RelaySubmitRequest):
     if preco:
         priority_fee = (limite if limite is not None else _CB_DEFAULT_UNITS) * preco // 1_000_000
 
+    if compressed:
+        # Taxa de rede, nao deposito: entra na base para `rent` continuar
+        # contando so quem ganhou conta nova.
+        base_fee += LIGHT_STATE_FEE_LAMPORTS
+
     rent = 0
     mint = None
     try:
@@ -11785,7 +11839,7 @@ async def submit_relayed_claim(req: RelaySubmitRequest):
             from solders.pubkey import Pubkey as _Pk
             ata = chain.associated_token_address(
                 _Pk.from_string(claim["recipient"]), _Pk.from_string(mint))
-            if chain.fetch_accounts(chain.default_rpc_url(), [ata])[0] is None:
+            if not compressed and chain.fetch_accounts(chain.default_rpc_url(), [ata])[0] is None:
                 # Uma vez por usuario por token, e bem mais que a taxa.
                 # E a parcela que decide se atender mais gente se paga.
                 rent = _token_account_rent()
@@ -11845,6 +11899,7 @@ async def submit_relayed_claim(req: RelaySubmitRequest):
         "signature": signature,
         "amount": claim["amount"],
         "relayer_cost_lamports": base_fee + priority_fee + rent,
+        "compressed": compressed,
     }
 
 

@@ -1015,6 +1015,98 @@ def test_proofs_say_what_was_already_withdrawn(client):
         srv._root_bitmaps = original
 
 
+def test_a_first_withdrawal_is_compressed_only_when_it_helps(client):
+    """New wallet and open pool: compressed. Anything else: the plain one."""
+    import solana_settlement as chain
+    from solders.transaction import Transaction
+
+    user, batch = _settled_batch(client, 26)
+    plain, _ = _unsigned_claim(client, user, batch)
+    squeezed = srv._compress(chain, plain)
+    body = {"address": user.address.lower(), "batch_id": batch["batch_id"]}
+    blockhash = "11111111111111111111111111111111"
+    sent = []
+
+    def rpc(url, method, params):
+        if method == "getLatestBlockhash":
+            return {"value": {"blockhash": blockhash}}
+        if method == "sendTransaction":
+            sent.append(params[0])
+            return "5" * 87 + str(len(sent))
+        raise RuntimeError("no network in this test")
+
+    saved = (chain.rpc, chain.fetch_accounts, srv.COMPRESSED_CLAIMS_ENABLED, srv.within_rate)
+    chain.rpc = rpc
+    srv.within_rate = lambda *a, **k: True
+
+    def prepare(enabled, account, pool):
+        def fetch(url, addresses):
+            assert [str(a) for a in addresses] == [
+                str(plain.accounts[6].pubkey), str(chain.token_pool_address(plain.accounts[4].pubkey))]
+            if account == "down":
+                raise RuntimeError("unreachable")
+            return [account, pool]
+        chain.fetch_accounts = fetch
+        srv.COMPRESSED_CLAIMS_ENABLED = enabled
+        r = client.post("/api/solana/relay/prepare", json=body)
+        assert r.status_code == 200, r.text
+        tx = Transaction.from_bytes(base64.b64decode(r.json()["transaction"]))
+        want = squeezed if r.json()["compressed"] else plain
+        assert bytes(tx.message.instructions[0].data) == bytes(want.data)
+        return r.json()["compressed"], tx
+
+    def submit(tx, enabled=True):
+        srv.COMPRESSED_CLAIMS_ENABLED = enabled
+        tx.partial_sign([KEY_A], tx.message.recent_blockhash)
+        return _submit(client, user, batch, tx)
+
+    try:
+        assert prepare(False, None, b"x")[0] is False, "off means off"
+        assert prepare(True, b"x", b"x")[0] is False, "a wallet with an account pays less the plain way"
+        assert prepare(True, None, None)[0] is False, "without a pool the chain would refuse it"
+        assert prepare(True, "down", None)[0] is False, "in doubt, the plain one"
+        compressed, tx = prepare(True, None, b"x")
+        assert compressed is True
+
+        # Switched off between preparing and sending: refused, not sent.
+        assert submit(tx, enabled=False).status_code == 400 and not sent
+
+        # The wallet gained an account meanwhile. What was signed still goes.
+        chain.fetch_accounts = lambda url, addresses: [b"x" for _ in addresses]
+        r = submit(tx)
+        assert r.status_code == 200 and len(sent) == 1, r.text
+        assert r.json()["compressed"] is True
+        assert r.json()["relayer_cost_lamports"] == 2 * 5_000 + 5_003, r.json()
+        conn = srv.get_db_connection()
+        row = conn.execute("SELECT base_fee, rent_lamports FROM relayer_spend WHERE signature = ?",
+                           (r.json()["signature"],)).fetchone()
+        conn.close()
+        assert tuple(row) == (15_003, 0), "no rent was paid, so nobody counts as a new account"
+
+        # And a plain one is still accepted with the switch on.
+        chain.fetch_accounts = lambda url, addresses: [b"x" for _ in addresses]
+        srv.COMPRESSED_CLAIMS_ENABLED = True
+        _, tx = prepare(True, b"x", b"x")
+        chain.fetch_accounts = lambda url, addresses: [b"x" for _ in addresses]
+        r = submit(tx)
+        assert r.status_code == 200 and r.json()["compressed"] is False, r.text
+
+        # The compressed one pays another queue, or another pool: refused.
+        from solders.hash import Hash
+        from solders.instruction import AccountMeta, Instruction
+        from solders.message import Message
+        for position in (6, 7):
+            metas = list(squeezed.accounts)
+            metas[position] = AccountMeta(KEY_B.pubkey(), False, True)
+            forged = Transaction.new_unsigned(Message.new_with_blockhash(
+                [Instruction(squeezed.program_id, bytes(squeezed.data), metas)],
+                RELAYER.pubkey(), Hash.from_string(blockhash)))
+            assert submit(forged).status_code == 400
+        assert len(sent) == 2
+    finally:
+        chain.rpc, chain.fetch_accounts, srv.COMPRESSED_CLAIMS_ENABLED, srv.within_rate = saved
+
+
 def test_zz_the_books_close_after_everything_above(client):
     """Run last, on purpose.
 
