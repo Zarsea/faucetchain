@@ -159,6 +159,18 @@ forged, mints anything.
    knows: when this server noticed, not when Solana executed. The first pass
    after deployment writes many rows carrying the same timestamp, which looks
    wrong and is not.
+   **`claim_reward_compressed`** takes the same arguments and delivers a
+   compressed balance (ZK Compression) instead of opening a token account.
+   Both share one check and one bitmap, so a leaf paid one way cannot be paid
+   again the other way. In the local tests, against copies of the deployed
+   Light programs, a wallet's first withdrawal costs the relayer 15,003
+   lamports before any priority fee, where the plain one costs 764,475 at the
+   rent of 28 December 2026. For a wallet that already holds a token account
+   the plain one is cheaper (10,000). It needs the mint's compression pool to
+   exist, and a proof longer than 12 does not fit an ordinary transaction. The
+   campaign signs a call into a program Light can upgrade, so the withdrawal is
+   undone unless the vault fell by exactly the amount.
+   **It is not deployed**, and neither the server nor the site offers it yet.
 8. **`withdraw_surplus(amount)`** — the partner takes back what the vault holds
    above `committed - paid`. A reward inside a published root was never part of
    the surplus. **`close_campaign()`** stops new roots without touching the

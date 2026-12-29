@@ -213,6 +213,252 @@
       ]
     },
     {
+      "name": "claim_reward_compressed",
+      "docs": [
+        "The same withdrawal, delivered as a compressed balance: no token account",
+        "is created, so a first withdrawal pays no rent."
+      ],
+      "discriminator": [
+        254,
+        188,
+        241,
+        120,
+        60,
+        20,
+        41,
+        147
+      ],
+      "accounts": [
+        {
+          "name": "recipient",
+          "docs": [
+            "Owner of the reward. Signs, but needs no SOL."
+          ],
+          "signer": true
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "campaign",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  109,
+                  112,
+                  97,
+                  105,
+                  103,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "campaign.sponsor",
+                "account": "Campaign"
+              },
+              {
+                "kind": "account",
+                "path": "campaign.campaign_id",
+                "account": "Campaign"
+              }
+            ]
+          }
+        },
+        {
+          "name": "reward_root",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  111,
+                  111,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "campaign"
+              },
+              {
+                "kind": "account",
+                "path": "reward_root.index",
+                "account": "RewardRoot"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "docs": [
+            "Writable because the compressed token program asks for it that way."
+          ],
+          "writable": true,
+          "relations": [
+            "campaign"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "campaign"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_pool",
+          "docs": [
+            "Holds the SPL tokens behind every compressed balance of this mint. It has",
+            "to exist already; creating it is a one-time call anyone can make."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                21,
+                163,
+                87,
+                35,
+                121,
+                78,
+                143,
+                182,
+                93,
+                7,
+                91,
+                107,
+                114,
+                105,
+                156,
+                56,
+                221,
+                2,
+                229,
+                148,
+                139,
+                117,
+                176,
+                229,
+                160,
+                65,
+                142,
+                128,
+                151,
+                91,
+                68
+              ]
+            }
+          }
+        },
+        {
+          "name": "output_queue",
+          "docs": [
+            "Where the new balance is written. Any live Light state queue will do."
+          ],
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "compressed_token_program",
+          "address": "cTokenmWW8bLPjZEBAUgYy3zKxQZW6VKi7bqNFEVv3m"
+        },
+        {
+          "name": "light_system_program",
+          "address": "SySTEM1eSU2p4BGQfQpimFEWWSC1XDFeun3Nqzz3rT7"
+        },
+        {
+          "name": "account_compression_program",
+          "address": "compr6CUsB5m2jS4Y3831ztGSTnDpnKJTKS95d64XVq"
+        },
+        {
+          "name": "noop_program",
+          "address": "noopb9bkMVfRPU8AsbpTUg8AQkHtKwMYZiFUjNRtMmV"
+        },
+        {
+          "name": "cpi_authority",
+          "address": "GXtd2izAiMJPwMEjfgTRH3d7k9mjn4Jq3JrWFv9gySYy"
+        },
+        {
+          "name": "registered_program",
+          "address": "35hkDgaAKwMCaxRz2ocSZ6NaUrtKkyNqU6c4RV3tYJRh"
+        },
+        {
+          "name": "account_compression_authority",
+          "address": "HwXnGK3tPkkVY6P439H2p68AxpeuWXd5PcrAxFpbmfbA"
+        }
+      ],
+      "args": [
+        {
+          "name": "leaf_index",
+          "type": "u32"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "proof",
+          "type": {
+            "vec": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "close_campaign",
       "docs": [
         "Closes the campaign: no new roots, but what was promised stays withdrawable."
@@ -810,6 +1056,11 @@
       "code": 6012,
       "name": "UnsupportedTokenProgram",
       "msg": "Campaigns take classic SPL mints only: a transfer fee would deliver less than the leaf promises"
+    },
+    {
+      "code": 6013,
+      "name": "VaultMismatch",
+      "msg": "The vault did not fall by exactly the amount of this withdrawal"
     }
   ],
   "types": [
