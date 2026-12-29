@@ -170,7 +170,11 @@ forged, mints anything.
    exist, and a proof longer than 12 does not fit an ordinary transaction. The
    campaign signs a call into a program Light can upgrade, so the withdrawal is
    undone unless the vault fell by exactly the amount.
-   **It is not deployed**, and neither the server nor the site offers it yet.
+   **It is not deployed.** The server can already choose it, behind
+   `COMPRESSED_CLAIMS_ENABLED`, which is off: when on, `relay/prepare` uses it
+   only if the wallet has no token account, the mint's pool exists
+   (`scripts/open_compression_pool.py`) and the proof fits. Any doubt falls back
+   to the plain withdrawal. `relay/submit` checks whichever one was signed.
 8. **`withdraw_surplus(amount)`** — the partner takes back what the vault holds
    above `committed - paid`. A reward inside a published root was never part of
    the surplus. **`close_campaign()`** stops new roots without touching the

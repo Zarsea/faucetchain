@@ -53,6 +53,7 @@ export const SolanaPayouts: React.FC = () => {
     const [busy, setBusy] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [sent, setSent] = useState<Record<number, string>>({});
+    const [gotCompressed, setGotCompressed] = useState(false);
 
     const loadLinkAndProofs = useCallback(async () => {
         if (!userAddress) return;
@@ -212,8 +213,9 @@ export const SolanaPayouts: React.FC = () => {
                 throw new Error(body.detail ?? tri('The withdrawal was refused.', 'O saque foi recusado.',
                     'El retiro fue rechazado.'));
             }
-            const { signature } = await submitted.json();
+            const { signature, compressed } = await submitted.json();
             setSent((current) => ({ ...current, [batchId]: signature }));
+            if (compressed) setGotCompressed(true);
         } catch (e) {
             setError(e instanceof Error ? e.message : tri('The withdrawal failed.', 'O saque falhou.',
                 'El retiro falló.'));
@@ -258,6 +260,15 @@ export const SolanaPayouts: React.FC = () => {
             {error && (
                 <div className="bg-red-500/10 border border-red-500/30 text-red-300 px-6 py-4 rounded-2xl text-sm">
                     {error}
+                </div>
+            )}
+
+            {gotCompressed && (
+                <div role="status" className="bg-green-500/10 border border-green-500/30 text-green-200 px-6 py-4 rounded-2xl text-sm">
+                    {tri(
+                        'Your tokens arrived as a compressed balance. They are yours and sit in your wallet, but not every wallet or explorer shows this kind of balance.',
+                        'Seus tokens chegaram como saldo comprimido. Eles são seus e estão na sua carteira, mas nem toda carteira ou explorador mostra esse tipo de saldo.',
+                        'Sus tokens llegaron como saldo comprimido. Son suyos y están en su billetera, pero no todas las billeteras o exploradores muestran ese tipo de saldo.')}
                 </div>
             )}
 
