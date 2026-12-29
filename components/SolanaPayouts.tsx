@@ -29,6 +29,16 @@ interface Proof {
     claimed: boolean | null;
 }
 
+// A balance that arrived through ZK Compression, which most wallets do not list.
+interface CompressedToken {
+    mint: string;
+    name: string | null;
+    symbol: string | null;
+    decimals: number;
+    amount: number;
+    // One signature converts up to four balances; the rest take another.
+    convertible_now: number;
+}
 
 const EXPLORER = 'https://explorer.solana.com';
 
@@ -54,6 +64,30 @@ export const SolanaPayouts: React.FC = () => {
     const [error, setError] = useState<string | null>(null);
     const [sent, setSent] = useState<Record<number, string>>({});
     const [gotCompressed, setGotCompressed] = useState(false);
+    const [compressed, setCompressed] = useState<CompressedToken[]>([]);
+    const [accountRent, setAccountRent] = useState(0);
+    const [converted, setConverted] = useState<'confirmed' | 'pending' | null>(null);
+
+    // null when the server could not say, which is not the same as nothing held.
+    const loadCompressed = useCallback(async (): Promise<CompressedToken[] | null> => {
+        if (!linked) return null;
+        try {
+            const response = await fetch(`${API_BASE_URL}/api/solana/compressed/${linked}`);
+            if (!response.ok) return null;
+            const body = await response.json();
+            const tokens: CompressedToken[] = body.tokens ?? [];
+            setCompressed(tokens);
+            setAccountRent((body.account_rent_lamports ?? 0) / 1e9);
+            return tokens;
+        } catch {
+            return null;
+        }
+    }, [linked]);
+
+    useEffect(() => {
+        setCompressed([]);
+        loadCompressed();
+    }, [loadCompressed]);
 
     const loadLinkAndProofs = useCallback(async () => {
         if (!userAddress) return;
@@ -215,10 +249,63 @@ export const SolanaPayouts: React.FC = () => {
             }
             const { signature, compressed } = await submitted.json();
             setSent((current) => ({ ...current, [batchId]: signature }));
-            if (compressed) setGotCompressed(true);
+            if (compressed) {
+                setGotCompressed(true);
+                loadCompressed();
+            }
         } catch (e) {
             setError(e instanceof Error ? e.message : tri('The withdrawal failed.', 'O saque falhou.',
                 'El retiro falló.'));
+        } finally {
+            setBusy(null);
+        }
+    };
+
+    // The user pays this one: their wallet signs and sends it, no relayer.
+    const convert = async (token: CompressedToken) => {
+        setError(null);
+        setConverted(null);
+        setBusy(`convert-${token.mint}`);
+        try {
+            const solana = solanaProvider();
+            if (!solana?.signAndSendTransaction) {
+                throw new Error(tri('Open Phantom or Solflare to sign.', 'Abra a Phantom ou a Solflare para assinar.',
+                    'Abra Phantom o Solflare para firmar.'));
+            }
+            const signer = await connectedSigner(solana, wallet);
+            if (signer !== wallet) setWallet(signer);
+            if (signer !== linked) {
+                throw new Error(tri(
+                    `The wallet is on ${short(signer)}, but this balance belongs to ${short(linked ?? '')}. Switch account in your wallet and try again.`,
+                    `A carteira está em ${short(signer)}, mas este saldo é de ${short(linked ?? '')}. Troque a conta na carteira e tente de novo.`,
+                    `La billetera está en ${short(signer)}, pero este saldo es de ${short(linked ?? '')}. Cambie la cuenta en la billetera e intente de nuevo.`));
+            }
+            const prepared = await fetch(`${API_BASE_URL}/api/solana/compressed/prepare`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ wallet: linked, mint: token.mint }),
+            });
+            if (!prepared.ok) {
+                const body = await prepared.json().catch(() => ({}));
+                throw new Error(body.detail ?? tri('The conversion could not be built.',
+                    'Não foi possível montar a conversão.', 'No fue posible armar la conversión.'));
+            }
+            const { transaction } = await prepared.json();
+            await solana.signAndSendTransaction(Transaction.from(
+                Uint8Array.from(atob(transaction), (c) => c.charCodeAt(0))));
+
+            // Sent is not confirmed: only a smaller balance says it happened.
+            let landed = false;
+            for (let i = 0; i < 10 && !landed; i++) {
+                await new Promise((r) => setTimeout(r, 3000));
+                const now = await loadCompressed();
+                landed = now !== null
+                    && (now.find((t) => t.mint === token.mint)?.amount ?? 0) < token.amount;
+            }
+            setConverted(landed ? 'confirmed' : 'pending');
+        } catch (e) {
+            setError(e instanceof Error ? e.message : tri('The conversion failed.', 'A conversão falhou.',
+                'La conversión falló.'));
         } finally {
             setBusy(null);
         }
@@ -266,9 +353,9 @@ export const SolanaPayouts: React.FC = () => {
             {gotCompressed && (
                 <div role="status" className="bg-green-500/10 border border-green-500/30 text-green-200 px-6 py-4 rounded-2xl text-sm">
                     {tri(
-                        'Your tokens arrived as a compressed balance. They are yours and sit in your wallet, but not every wallet or explorer shows this kind of balance, and it can take some minutes to appear.',
-                        'Seus tokens chegaram como saldo comprimido. Eles são seus e estão na sua carteira, mas nem toda carteira ou explorador mostra esse tipo de saldo, e ele pode levar alguns minutos para aparecer.',
-                        'Sus tokens llegaron como saldo comprimido. Son suyos y están en su billetera, pero no todas las billeteras o exploradores muestran ese tipo de saldo, y puede tardar unos minutos en aparecer.')}
+                        'Your tokens arrived as a compressed balance. They are yours, but Phantom may not list this kind of balance. It appears on this page, sometimes after a few minutes, and you can convert it into a normal token here.',
+                        'Seus tokens chegaram como saldo comprimido. Eles são seus, mas a Phantom pode não listar esse tipo de saldo. Ele aparece nesta página, às vezes depois de alguns minutos, e aqui você pode convertê-lo em token normal.',
+                        'Sus tokens llegaron como saldo comprimido. Son suyos, pero Phantom puede no mostrar ese tipo de saldo. Aparece en esta página, a veces después de unos minutos, y aquí puede convertirlo en un token normal.')}
                 </div>
             )}
 
@@ -319,6 +406,63 @@ export const SolanaPayouts: React.FC = () => {
                     </div>
                 )}
             </SectionCard>
+
+            {(compressed.length > 0 || converted) && (
+                <SectionCard title={tri('Compressed balance', 'Saldo comprimido', 'Saldo comprimido')}
+                             icon={<CubeIcon className="w-6 h-6" />}>
+                    <div className="space-y-4">
+                        <p className="text-brand-muted">
+                            {tri(
+                                `These tokens are already yours, but your wallet may not list them. Convert them into a normal token to see and send them there. You pay for the conversion: the network fee and, the first time for each token, a deposit of about ${accountRent.toFixed(5)} SOL that opens its account. It costs less to let the balance grow and convert once.`,
+                                `Estes tokens já são seus, mas a sua carteira pode não listá-los. Converta em token normal para ver e enviar por lá. A conversão é paga por você: a taxa da rede e, na primeira vez de cada token, um depósito de cerca de ${accountRent.toFixed(5).replace('.', ',')} SOL que abre a conta dele. Sai mais barato deixar o saldo crescer e converter uma vez só.`,
+                                `Estos tokens ya son suyos, pero su billetera puede no mostrarlos. Conviértalos en un token normal para verlos y enviarlos desde allí. La conversión la paga usted: la comisión de la red y, la primera vez de cada token, un depósito de cerca de ${accountRent.toFixed(5).replace('.', ',')} SOL que abre su cuenta. Sale más barato dejar crecer el saldo y convertir una sola vez.`)}
+                        </p>
+                        {converted && (
+                            <p role="status" className="text-green-300 text-sm">
+                                {converted === 'confirmed'
+                                    ? tri('Converted. The tokens are now in the normal list of your wallet.',
+                                          'Convertido. Os tokens agora estão na lista normal da sua carteira.',
+                                          'Convertido. Los tokens ahora están en la lista normal de su billetera.')
+                                    : tri('Sent, but not confirmed here yet. Check your wallet in a few minutes before trying again.',
+                                          'Enviado, mas ainda sem confirmação aqui. Confira a sua carteira em alguns minutos antes de tentar de novo.',
+                                          'Enviado, pero todavía sin confirmación aquí. Revise su billetera en unos minutos antes de intentar de nuevo.')}
+                            </p>
+                        )}
+                        {compressed.map((token) => (
+                            <div
+                                key={token.mint}
+                                className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-brand-bg/40 border border-brand-border/40 rounded-2xl px-6 py-5"
+                            >
+                                <div className="min-w-0">
+                                    <p className="text-white font-bold">{token.name ?? short(token.mint)}</p>
+                                    {token.convertible_now < token.amount && (
+                                        <p className="text-brand-muted text-sm mt-1">
+                                            {tri('This signature converts', 'Esta assinatura converte', 'Esta firma convierte')}{' '}
+                                            {(token.convertible_now / 10 ** token.decimals).toFixed(2)}.{' '}
+                                            {tri('The rest takes another one.', 'O restante pede outra.', 'El resto requiere otra.')}
+                                        </p>
+                                    )}
+                                </div>
+                                <div className="flex items-center gap-4 flex-none">
+                                    <span className="text-2xl font-black text-white tabular-nums">
+                                        {(token.amount / 10 ** token.decimals).toFixed(2)} {token.symbol ?? ''}
+                                    </span>
+                                    <button
+                                        onClick={() => convert(token)}
+                                        disabled={busy !== null}
+                                        className="px-5 py-2.5 bg-brand-primary text-black rounded-xl text-sm font-bold uppercase tracking-wide hover:opacity-90 disabled:opacity-40 flex items-center gap-2"
+                                    >
+                                        {busy === `convert-${token.mint}` && (
+                                            <LoadingIcon className="w-4 h-4 animate-spin" />
+                                        )}
+                                        {tri('Convert to normal token', 'Converter em token normal', 'Convertir en token normal')}
+                                    </button>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </SectionCard>
+            )}
 
             <SectionCard title={tri('Rewards waiting', 'Recompensas esperando', 'Recompensas esperando')}
                          icon={<CubeIcon className="w-6 h-6" />}>

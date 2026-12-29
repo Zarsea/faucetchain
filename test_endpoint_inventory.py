@@ -74,6 +74,9 @@ OPEN_BY_DESIGN = {
     # ceiling is for.
     "POST /api/solana/relay/prepare": "cannot redirect funds; paced per address",
     "POST /api/solana/relay/submit": "cannot redirect funds; paced per address",
+    # Builds a transaction that only the balance's owner can sign, and that pays
+    # the owner's own token account. The server neither signs nor sends it.
+    "POST /api/solana/compressed/prepare": "unsigned; pays only the balance's owner; paced per IP",
     # A shared public watchlist on the explorer, with no money attached. The
     # exposure is vandalism rather than theft, which a ceiling answers. A
     # per-account watchlist would be the real fix, and is a feature, not a patch.

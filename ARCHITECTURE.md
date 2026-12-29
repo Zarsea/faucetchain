@@ -176,6 +176,16 @@ forged, mints anything.
    only if the wallet has no token account, the mint's pool exists
    (`scripts/open_compression_pool.py`) and the proof fits. Any doubt falls back
    to the plain withdrawal. `relay/submit` checks whichever one was signed.
+   On devnet, on 29 December 2026, Phantom did not list a compressed balance, so
+   the switch also requires `COMPRESSION_RPC_URL`, an RPC with an indexer.
+   `GET /api/solana/compressed/{wallet}` shows what a wallet holds that way, of
+   campaign tokens only, and `POST /api/solana/compressed/prepare` builds the
+   conversion into an ordinary token. The owner signs, sends and pays it, and the
+   destination is always their own account. Converting four balances at once
+   cost 764,475 lamports, 754,475 of them the deposit of the new account
+   (`5wqRByVxnfM5uL6QJdMQKmwBTqEoSF4uNQTWaA2nAatTnhW1CQ4YxgFjgiN4Zb7bGZxpZ7Nrg6EBQ6AR3KUpL1y9`),
+   and 10,000 when the account was already open. So compression saves money for a
+   balance left to accumulate, not for one converted after every withdrawal.
 8. **`withdraw_surplus(amount)`** — the partner takes back what the vault holds
    above `committed - paid`. A reward inside a published root was never part of
    the surplus. **`close_campaign()`** stops new roots without touching the
