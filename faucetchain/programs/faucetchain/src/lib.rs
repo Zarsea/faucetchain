@@ -11,6 +11,7 @@
 pub mod constants;
 pub mod error;
 pub mod instructions;
+pub mod light;
 pub mod merkle;
 pub mod state;
 
@@ -81,5 +82,18 @@ pub mod faucetchain {
         proof: Vec<[u8; 32]>,
     ) -> Result<()> {
         instructions::claim_reward::handle_claim_reward(ctx, leaf_index, amount, proof)
+    }
+
+    /// The same withdrawal, delivered as a compressed balance: no token account
+    /// is created, so a first withdrawal pays no rent.
+    pub fn claim_reward_compressed(
+        ctx: Context<ClaimRewardCompressed>,
+        leaf_index: u32,
+        amount: u64,
+        proof: Vec<[u8; 32]>,
+    ) -> Result<()> {
+        instructions::claim_reward_compressed::handle_claim_reward_compressed(
+            ctx, leaf_index, amount, proof,
+        )
     }
 }

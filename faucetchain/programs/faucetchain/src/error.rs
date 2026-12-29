@@ -28,4 +28,6 @@ pub enum ErrorCode {
     Overflow,
     #[msg("Campaigns take classic SPL mints only: a transfer fee would deliver less than the leaf promises")]
     UnsupportedTokenProgram,
+    #[msg("The vault did not fall by exactly the amount of this withdrawal")]
+    VaultMismatch,
 }

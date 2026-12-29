@@ -59,23 +59,25 @@ pub struct ClaimReward<'info> {
     pub system_program: Program<'info, System>,
 }
 
-pub fn handle_claim_reward(
-    ctx: Context<ClaimReward>,
+/// Everything a withdrawal has to satisfy before a token moves, and the books it
+/// leaves behind. Both ways of paying a leaf go through here, so a leaf paid one
+/// way can never be paid again the other way.
+pub(crate) fn settle_leaf(
+    campaign: &mut Campaign,
+    reward_root: &mut RewardRoot,
+    recipient: &Pubkey,
     leaf_index: u32,
     amount: u64,
-    proof: Vec<[u8; 32]>,
+    proof: &[[u8; 32]],
 ) -> Result<()> {
     require!(amount > 0, ErrorCode::AmountZero);
     require!(proof.len() <= MAX_PROOF_LEN, ErrorCode::ProofTooLong);
 
-    let recipient = ctx.accounts.recipient.key();
-    let leaf = leaf_hash(&recipient, amount, leaf_index);
+    let leaf = leaf_hash(recipient, amount, leaf_index);
     require!(
-        verify_proof(leaf, leaf_index, &proof, ctx.accounts.reward_root.root),
+        verify_proof(leaf, leaf_index, proof, reward_root.root),
         ErrorCode::InvalidProof
     );
-
-    let reward_root = &mut ctx.accounts.reward_root;
     require!(
         leaf_index < reward_root.leaf_count,
         ErrorCode::LeafOutOfRange
@@ -92,6 +94,25 @@ pub fn handle_claim_reward(
         .ok_or(ErrorCode::Overflow)?;
     require!(claimed <= reward_root.total_amount, ErrorCode::RootExhausted);
     reward_root.claimed = claimed;
+    campaign.paid = campaign.paid.checked_add(amount).ok_or(ErrorCode::Overflow)?;
+    Ok(())
+}
+
+pub fn handle_claim_reward(
+    ctx: Context<ClaimReward>,
+    leaf_index: u32,
+    amount: u64,
+    proof: Vec<[u8; 32]>,
+) -> Result<()> {
+    let recipient = ctx.accounts.recipient.key();
+    settle_leaf(
+        &mut ctx.accounts.campaign,
+        &mut ctx.accounts.reward_root,
+        &recipient,
+        leaf_index,
+        amount,
+        &proof,
+    )?;
 
     let campaign_key = ctx.accounts.campaign.key();
     let sponsor = ctx.accounts.campaign.sponsor;
@@ -113,9 +134,6 @@ pub fn handle_claim_reward(
         amount,
         ctx.accounts.mint.decimals,
     )?;
-
-    let campaign = &mut ctx.accounts.campaign;
-    campaign.paid = campaign.paid.checked_add(amount).ok_or(ErrorCode::Overflow)?;
 
     msg!("Leaf {} of campaign {} paid {}", leaf_index, campaign_key, amount);
     Ok(())

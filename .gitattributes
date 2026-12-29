@@ -15,6 +15,7 @@
 
 # Binaries git must not touch.
 *.so binary
+*.bin binary
 *.png binary
 *.db binary
 *.mp4 binary
