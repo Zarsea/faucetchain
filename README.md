@@ -310,7 +310,7 @@ the key that can replace the program never has to sit on the machine running a d
 | `SETTLEMENT_CAMPAIGN_SPONSOR` | The wallet that opened the campaign, for the PDA |
 | `SETTLEMENT_OPERATOR_KEYPAIR` | Keypair that signs `publish_root` |
 | `SETTLEMENT_RELAYER_KEYPAIR` | Keypair that pays the fee and the rent of a user's withdrawal |
-| `COMPRESSED_CLAIMS_ENABLED` | `1` delivers first withdrawals as compressed balances. Off by default; needs the program upgrade |
+| `COMPRESSED_CLAIMS_ENABLED` | `1` delivers first withdrawals as compressed balances. Off by default |
 | `LIGHT_OUTPUT_QUEUE` | ZK Compression state queue that receives those balances. Has a default |
 | `SOLANA_RPC_URL` | Defaults to devnet |
 | `SETTLEMENT_TREASURY_SOLANA` | Wallet that collects the treasury's share of a partner budget. Unset, the share accumulates as owed and a later batch pays it |

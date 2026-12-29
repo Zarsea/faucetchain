@@ -266,9 +266,9 @@ export const SolanaPayouts: React.FC = () => {
             {gotCompressed && (
                 <div role="status" className="bg-green-500/10 border border-green-500/30 text-green-200 px-6 py-4 rounded-2xl text-sm">
                     {tri(
-                        'Your tokens arrived as a compressed balance. They are yours and sit in your wallet, but not every wallet or explorer shows this kind of balance.',
-                        'Seus tokens chegaram como saldo comprimido. Eles são seus e estão na sua carteira, mas nem toda carteira ou explorador mostra esse tipo de saldo.',
-                        'Sus tokens llegaron como saldo comprimido. Son suyos y están en su billetera, pero no todas las billeteras o exploradores muestran ese tipo de saldo.')}
+                        'Your tokens arrived as a compressed balance. They are yours and sit in your wallet, but not every wallet or explorer shows this kind of balance, and it can take some minutes to appear.',
+                        'Seus tokens chegaram como saldo comprimido. Eles são seus e estão na sua carteira, mas nem toda carteira ou explorador mostra esse tipo de saldo, e ele pode levar alguns minutos para aparecer.',
+                        'Sus tokens llegaron como saldo comprimido. Son suyos y están en su billetera, pero no todas las billeteras o exploradores muestran ese tipo de saldo, y puede tardar unos minutos en aparecer.')}
                 </div>
             )}
 

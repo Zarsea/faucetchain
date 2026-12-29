@@ -48,6 +48,12 @@ fi
 
 echo "building with $construtor"
 
+# The cluster refuses new deploys of anything older than SBPF v3 ("Detected
+# sbpf_version required by the executable which are not enabled"), while this
+# tool still defaults to v0 and the local SVM runs either. Building v3 here means
+# the tests exercise the same binary that can be deployed.
+set -- --arch v3 "$@"
+
 # By default cargo-build-sbf asks rustup for the Solana toolchain with a
 # `+solana` override. On this machine that path is broken: it parses
 # `rustup toolchain list -v`, whose lines are `name<TAB>path`, and hands the

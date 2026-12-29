@@ -11295,8 +11295,9 @@ def _token_account_rent() -> int:
 
 
 # Saque entregue como saldo comprimido (ZK Compression), sem abrir conta de
-# token. Desligado ate o programa na Solana ter `claim_reward_compressed`:
-# ligar antes disso faria todo saque de carteira nova ser recusado pela cadeia.
+# token. Desligado por padrao: so ligar onde o programa ja tem
+# `claim_reward_compressed` (a devnet tem desde 29/12/2026); sem ele, a cadeia
+# recusaria todo saque de carteira nova.
 COMPRESSED_CLAIMS_ENABLED = os.getenv("COMPRESSED_CLAIMS_ENABLED", "").strip().lower() in ("1", "true", "yes")
 # A fila da Light que recebe os saldos. Publica, e trocavel quando encher.
 LIGHT_OUTPUT_QUEUE = os.getenv("LIGHT_OUTPUT_QUEUE", "oq1na8gojfdUhsfCpyjNt6h4JaDWtHf1yQj4koBWfto")
